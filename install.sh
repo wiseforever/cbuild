@@ -139,6 +139,58 @@ while (($# > 0)); do
     esac
 done
 
+update_shell_rc() {
+    local dir="$1" rc_file legacy entry tmp_rc home_dir
+    case "${SHELL:-}" in
+        */bash) rc_file="$HOME/.bashrc" ;;
+        */zsh) rc_file="$HOME/.zshrc" ;;
+        *) return 0 ;;
+    esac
+    home_dir="$(cd "$HOME" && pwd -P)"
+    printf -v legacy 'export PATH=%q:"$PATH"' "$dir"
+    entry="$legacy"
+    if [[ "$dir" == "$home_dir/.cbuild" ]]; then
+        entry='export PATH="$HOME/.cbuild:$PATH"'
+    fi
+
+    # Only migrate or remove the exact pair written by the installer.
+    if [[ -f "$rc_file" ]] && grep -Fxq -e "$legacy" -e "$entry" "$rc_file"; then
+        tmp_rc="$(mktemp)"
+        OLD_ENTRY="$legacy" NEW_ENTRY="$entry" ACTION="$mode" awk '
+            marked {
+                marked = 0
+                if ($0 == ENVIRON["OLD_ENTRY"] || $0 == ENVIRON["NEW_ENTRY"]) {
+                    if (ENVIRON["ACTION"] != "uninstall" && !written++) {
+                        print marker
+                        print ENVIRON["NEW_ENTRY"]
+                    }
+                    next
+                }
+                print marker
+            }
+            $0 == "# Added by cbuild install" { marker = $0; marked = 1; next }
+            { print }
+            END { if (marked) print marker }
+        ' "$rc_file" > "$tmp_rc"
+        if ! cmp -s "$tmp_rc" "$rc_file"; then
+            cat "$tmp_rc" > "$rc_file"
+            printf 'Updated PATH in %s\n' "$rc_file"
+        fi
+        rm -f "$tmp_rc"
+        return 0
+    fi
+    [[ "$mode" != uninstall ]] || return 0
+    case ":${PATH}:" in *":${dir}:"*) return 0 ;; esac
+    if [[ -f "$rc_file" ]]; then
+        if grep -qF "$dir" "$rc_file"; then return 0; fi
+        if [[ "$entry" != "$legacy" ]] && grep -qF -e '$HOME/.cbuild' -e '${HOME}/.cbuild' "$rc_file"; then
+            return 0
+        fi
+    fi
+    printf '\n# Added by cbuild install\n%s\n' "$entry" >> "$rc_file"
+    printf 'Added %s to %s; restart your terminal to use it.\n' "$dir" "$rc_file"
+}
+
 if [[ "$mode" == "uninstall" ]]; then
     # Uninstall is local-only and intentionally handled before release/network
     # resolution. An installed cb_install.sh targets its own directory.
@@ -169,22 +221,7 @@ if [[ "$mode" == "uninstall" ]]; then
         esac
     fi
 
-    rc_file=""
-    case "${SHELL:-}" in
-        */bash) rc_file="$HOME/.bashrc" ;;
-        */zsh) rc_file="$HOME/.zshrc" ;;
-    esac
-    if [[ -n "$rc_file" && -f "$rc_file" ]] && grep -qF "$uninstall_dir" "$rc_file"; then
-        tmp_rc="$(mktemp)"
-        awk -v dir="$uninstall_dir" '
-            $0 == "# Added by cbuild install" { next }
-            $0 ~ /^export PATH=/ && index($0, dir) { next }
-            { print }
-        ' "$rc_file" > "$tmp_rc"
-        cat "$tmp_rc" > "$rc_file"
-        rm -f "$tmp_rc"
-        printf 'Cleaned PATH from %s\n' "$rc_file"
-    fi
+    update_shell_rc "$uninstall_dir"
     rm -rf -- "$uninstall_dir"
     printf 'cbuild has been uninstalled: %s\n' "$uninstall_dir"
     exit 0
@@ -268,19 +305,6 @@ if [[ "$mode" == "global" || "$mode" == "simple" ]]; then
     [[ "$tool_version" == "$release" ]] ||
         fail "Downloaded CB_VERSION does not match $release. Existing installation/project preserved."
 fi
-
-update_shell_rc() {
-    local dir_to_add="$1" rc_file=""
-    case ":${PATH}:" in *":${dir_to_add}:"*) return 0 ;; esac
-    case "${SHELL:-}" in
-        */bash) rc_file="$HOME/.bashrc" ;;
-        */zsh) rc_file="$HOME/.zshrc" ;;
-        *) return 0 ;;
-    esac
-    if [[ -f "$rc_file" ]] && grep -qF "$dir_to_add" "$rc_file"; then return 0; fi
-    { printf '\n# Added by cbuild install\n'; printf 'export PATH=%q:"$PATH"\n' "$dir_to_add"; } >> "$rc_file"
-    printf 'Added %s to %s; restart your terminal to use it.\n' "$dir_to_add" "$rc_file"
-}
 
 if [[ "$mode" == "global" ]]; then
     mkdir -p "$global_install_dir"
