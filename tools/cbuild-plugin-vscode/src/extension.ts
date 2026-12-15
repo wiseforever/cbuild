@@ -499,7 +499,7 @@ function getInstallRelease(): string | undefined {
         return release;
     }
     void vscode.window.showErrorMessage(
-        `Invalid cbuild.installRelease: ${release}. Use "latest" or a version tag such as v0.2.0.`
+        `Invalid cbuild.installRelease: ${release}. Use "latest" or a version tag such as vX.Y.Z.`
     );
     return undefined;
 }
@@ -507,7 +507,7 @@ function getInstallRelease(): string | undefined {
 function buildDefaultBootstrapCommands(release: string): ResolvedBootstrapCommand[] {
     return defaultBootstrapCommands.map((base) => {
         const gitee = base.label === "Gitee";
-        // latest uses master/LATEST at install time; a pinned installer is
+        // latest uses master/CB_VERSION at install time; a pinned installer is
         // read from the immutable tag. Neither path needs a GitHub Release/API.
         const installerUrl = release === "latest"
             ? gitee

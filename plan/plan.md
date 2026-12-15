@@ -4,14 +4,14 @@
 
 ## 未完成事项
 
-- **版本化安装：核心 0.3.0 准备发布，尚未发布。** 本地 `LATEST` 已指向 `v0.3.0`；待提交准备改动并创建 `v0.3.0` tag 后，先推送 tag，最后推进两个远端的 `master`。见[版本化安装](install/release_versioned_install.md)。
+- **版本化安装** 已统一读取 `CB_VERSION`，下次发布需创建包含该文件的新标签。见[版本化安装](install/release_versioned_install.md)。
 - **VS Code 插件：文档与发布收尾。** 核心功能已完成；剩余中英文 README 推荐入口说明、本地调试说明及发布方式决策。见[插件规划](vscode/vscode_cbuild_tools.md)。
 
 ## 主题索引
 
 | 分类 | 主题 | 状态 |
 | --- | --- | --- |
-| 安装发布 | [master/LATEST 与 tag 版本化安装](install/release_versioned_install.md) | 待发布 |
+| 安装发布 | [master/CB_VERSION 与 tag 版本化安装](install/release_versioned_install.md) | 待发布 |
 | VS Code | [自研轻量 VS Code 插件](vscode/vscode_cbuild_tools.md) | 进行中 |
 | 构建 | [clangd 编译数据库](build/clangd_compilation_database.md) | 已完成 |
 | 构建 | [编译器与构建类型配置](build/build_type_config_write.md) | 已完成 |

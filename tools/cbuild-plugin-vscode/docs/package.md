@@ -34,8 +34,6 @@ npm run package
 tools/cbuild-plugin-vscode/cbuild-plugin-vscode-0.2.0.vsix
 ```
 
-`tools/check_version.sh` 仅检查核心版本，不检查插件版本。
-
 ## 安装 VSIX
 
 从仓库根目录执行：
@@ -48,9 +46,9 @@ code --install-extension tools/cbuild-plugin-vscode/cbuild-plugin-vscode-0.2.0.v
 
 ## 与 master 分支的关系
 
-插件的 `cbuild.installRelease` 选择的是核心版本，而不是插件版本。插件内置的默认安装命令从所选源的 `master/install.sh` 启动，再由 `master/LATEST` 解析 tag；不使用 GitHub API 或 Release 附件。显式版本则直接读取对应 tag 的 `install.sh`。
+插件的 `cbuild.installRelease` 选择的是核心版本，而不是插件版本。插件内置的默认安装命令从所选源的 `master/install.sh` 启动，再由 `master/CB_VERSION` 解析 tag；不使用 GitHub API 或 Release 附件。显式版本则直接读取对应 tag 的 `install.sh`。
 
-核心 tag 和 `master` 的发布步骤见仓库根目录的 [RELEASING.md](../../../RELEASING.md)。Release 附件是可选的发布说明材料，不是默认安装入口。
+核心版本由仓库根目录的 [CB_VERSION](../../../CB_VERSION) 指定。发布时先推送同名 tag，再推送 `master`。
 
 在对应 `vX.Y.Z` tag 推送前，默认全局安装无法完成下载；此时应使用本地 VSIX、显式 tag，或配置 `cbuild.bootstrapCommands` 指向内部安装源。
 

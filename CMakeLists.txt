@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.10)
 
+# 允许 Conan 工具链通过 CMAKE_MSVC_RUNTIME_LIBRARY 选择运行时库。
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+
 # include ez_custom_func.cmake
 if(EXISTS "cmake/ez_custom_func.cmake")
     include("cmake/ez_custom_func.cmake")

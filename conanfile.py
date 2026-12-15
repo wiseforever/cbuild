@@ -1,3 +1,4 @@
+from configparser import ConfigParser
 from conan import ConanFile
 # from conan.tools.cmake import cmake_layout
 from conan.tools.files import copy
@@ -16,6 +17,11 @@ class MyProjectConan(ConanFile):
 
     def requirements(self):
         self.requires("boost/1.84.0", options={"header_only": True})
+        # The demo's vcpkg manifest supplies JsonCpp only in mixed builds.
+        config = ConfigParser(interpolation=None)
+        config.read(os.path.join(self.recipe_folder, "cb.conf"), encoding="utf-8")
+        if not config.getboolean("vcpkg", "enable", fallback=False):
+            self.requires("jsoncpp/1.9.6")
 
     def layout(self):
         # cmake_layout(self)

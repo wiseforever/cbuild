@@ -21,7 +21,7 @@
 | `cbuild.installConfig` | 调用 `cb_install.sh --config <project-root>` 安装项目配置。 |
 
 - 命令面板和资源管理器右键菜单提供上述入口，安装前要求确认。
-- `cbuild.installRelease` 默认 `latest`，内置源通过 `master/LATEST` 或固定 tag 选择版本，项目配置入口同样传递 `--release`。
+- `cbuild.installRelease` 默认 `latest`，内置源通过 `master/CB_VERSION` 或固定 tag 选择版本，项目配置入口同样传递 `--release`。
 - GitHub/Gitee 内置安装命令显式指定 `--global --bash` / `--global --python` 和安装目录。
 - 自定义源通过 `command` / `bashCommand` 提供安装命令，负责指定版本及全局安装目标。
 - 安装器同样按 PATH、备用目录顺序查找。替换项目 `.vscode` / `cb.conf` 前备份到 `cbuild_bak`。

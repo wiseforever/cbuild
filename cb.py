@@ -15,7 +15,7 @@ import logging
 import shlex
 import tempfile
 
-CBUILD_VERSION = "0.3.0"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # Version queries must work without a readable or even valid cb.conf.
 if __name__ == "__main__":
@@ -23,7 +23,17 @@ if __name__ == "__main__":
         print("Use -h for help.")
         sys.exit(0)
     if "-V" in sys.argv[1:] or "--version" in sys.argv[1:]:
-        print(f"cbuild {CBUILD_VERSION}")
+        version_file = os.path.join(SCRIPT_DIR, "CB_VERSION")
+        try:
+            with open(version_file, encoding="utf-8") as file:
+                version = file.read().rstrip("\n")
+        except FileNotFoundError:
+            sys.exit(f"[ERROR] CB_VERSION file not found: {version_file}")
+        except (OSError, UnicodeError) as error:
+            sys.exit(f"Cannot read {version_file}: {error}")
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?", version):
+            sys.exit(f"Invalid version in {version_file}")
+        print(f"cbuild {version[1:]}")
         sys.exit(0)
 
 logging.basicConfig(
@@ -34,7 +44,6 @@ logging.basicConfig(
 log = logging.getLogger()
 
 # -------------------- 配置文件 --------------------
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE_CWD = os.path.join(os.getcwd(), "cb.conf")
 CONFIG_FILE = CONFIG_FILE_CWD if os.path.isfile(CONFIG_FILE_CWD) else os.path.join(SCRIPT_DIR, "cb.conf")
 CONFIG_DIR = os.path.dirname(os.path.abspath(CONFIG_FILE))
@@ -422,6 +431,8 @@ def update_vscode_launch():
             program_path = f"${{workspaceFolder}}/{rel_path}"
         else:
             program_path = exe_path
+        if OS_TYPE == "windows" and program_path.lower().endswith(".exe"):
+            program_path = program_path[:-4]
 
         # 用正则匹配 "program": "xxx"
         # 保留前后的引号和 key，只替换路径
@@ -438,7 +449,7 @@ def update_vscode_launch():
             #     f.write(content)
 
             # 写回修改后的内容
-            with open(launch_json_path, "w", encoding="utf-8") as f:
+            with open(launch_json_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(new_content)
 
             log.info(f"Updated .vscode/launch.json program -> {program_path}")
@@ -1098,6 +1109,8 @@ def profile_matches_compiler(name, family, major):
 
 
 def generate_conan_profile():
+    if MSVC_ENABLE and MSVC_ENV_SCRIPT:
+        raise RuntimeError("Automatic Conan profile generation does not support MSVC; use the default profile or set [conan] build/host")
     family, major, _ = configured_compiler_info()
     build = (CONAN_BUILD or "").strip()
     host = (CONAN_HOST or "").strip()
@@ -1138,7 +1151,7 @@ def prepare_conan_profiles():
     host = (CONAN_HOST or "").strip()
     auto_build, auto_host = not build, not host
     executables = ""
-    if CONFIG_COMPILER:
+    if CONFIG_COMPILER and not (MSVC_ENABLE and MSVC_ENV_SCRIPT):
         family, major, executables = configured_compiler_info()
         if auto_build or auto_host:
             # Unset entries follow the explicitly configured profile, else the [compiler] driver name.
@@ -1404,7 +1417,7 @@ def run_cmake_configure():
         if COMPILER_EXEC_P:
             cmake_configure_cmd += " " + " ".join(COMPILER_EXEC_P)
         if CMAKE_TOOLCHAIN_FILE:
-            cmake_configure_cmd += f' -DCMAKE_TOOLCHAIN_FILE="{CMAKE_TOOLCHAIN_FILE}"'
+            cmake_configure_cmd += f' -DCMAKE_TOOLCHAIN_FILE:FILEPATH="{CMAKE_TOOLCHAIN_FILE}"'
         if CMAKE_DEFINE_ARGS:
             cmake_configure_cmd += " " + subprocess.list2cmdline(CMAKE_DEFINE_ARGS)
 
@@ -1416,7 +1429,7 @@ def run_cmake_configure():
         if COMPILER_EXEC_P:
             cmd += COMPILER_EXEC_P
         if CMAKE_TOOLCHAIN_FILE:
-            cmd.append(f"-DCMAKE_TOOLCHAIN_FILE={CMAKE_TOOLCHAIN_FILE}")
+            cmd.append(f"-DCMAKE_TOOLCHAIN_FILE:FILEPATH={CMAKE_TOOLCHAIN_FILE}")
         cmd += CMAKE_DEFINE_ARGS
         log.info(" ".join(f'"{c}"' if " " in c else c for c in cmd))
         return run_cmd(cmd, env=CMAKE_RUN_ENV)
@@ -1439,7 +1452,7 @@ def run_msvc_build():
     # if COMPILER_EXEC_P:
     #     cmake_configure_cmd += " " + " ".join(COMPILER_EXEC_P)
     # if CMAKE_TOOLCHAIN_FILE:
-    #     cmake_configure_cmd += f' -DCMAKE_TOOLCHAIN_FILE="{CMAKE_TOOLCHAIN_FILE}"'
+    #     cmake_configure_cmd += f' -DCMAKE_TOOLCHAIN_FILE:FILEPATH="{CMAKE_TOOLCHAIN_FILE}"'
 
     # # 在 cmd 中调用 vcvarsall.bat，然后执行 cmake 配置
     # log.info(cmake_configure_cmd)

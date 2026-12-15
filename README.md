@@ -58,7 +58,7 @@ python -m pip install conan
 
 ## Global Install
 
-The default installation is global: it installs `cb.py` or `cb.sh` and `cb_install.sh` to a shared directory. `-g` and `--global` are also accepted. Global installation does not install `cb.conf`.
+The default installation is global: it installs `cb.py` or `cb.sh`, along with `CB_VERSION` and `cb_install.sh`, to a shared directory. `-g` and `--global` are also accepted. Global installation does not install `cb.conf`.
 
 ### GitHub
 
@@ -86,29 +86,29 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | bash -s 
 
 ### Version Selection
 
-All download modes install the tag recorded in the selected source's `master/LATEST` by default. The installer reads it once and downloads every file from that immutable tag. No GitHub API, GitHub Release asset, or extra pointer branch is required. GitHub and Gitee each use their own `master/LATEST`.
+All download modes install the tag recorded in the selected source's `master/CB_VERSION` by default. The installer reads it once and downloads every file from that immutable tag. No GitHub API, GitHub Release asset, or extra pointer branch is required. GitHub and Gitee each use their own `master/CB_VERSION`.
 
 ```bash
 # Pin a specific version (works for --global, --simple, --config, --vscode, and --format)
 curl -fsSL https://raw.githubusercontent.com/wiseforever/cbuild/master/install.sh | \
-  bash -s -- --release v0.2.0 --python
+  bash -s -- --release vX.Y.Z --python
 
-# Gitee-only path: both LATEST and tag files come from the Gitee mirror
+# Gitee-only path: both CB_VERSION and tag files come from the Gitee mirror
 curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | \
   bash -s -- --source gitee
 
 # Install cb.conf or VS Code templates from a pinned version
-~/.cbuild/cb_install.sh --config /path/to/project --release v0.2.0
-~/.cbuild/cb_install.sh --vscode /path/to/project --release v0.2.0
+~/.cbuild/cb_install.sh --config /path/to/project --release vX.Y.Z
+~/.cbuild/cb_install.sh --vscode /path/to/project --release vX.Y.Z
 ```
 
-- `--release latest` (default) reads `<source>/master/LATEST`; an explicit tag such as `v0.2.0` skips that lookup.
-- `--source github|gitee` selects both the `LATEST` lookup and the tag files. The selected source is authoritative; a missing file is an error and is not fetched from the other source.
+- `--release latest` (default) reads `<source>/master/CB_VERSION`; an explicit tag such as `vX.Y.Z` skips that lookup.
+- `--source github|gitee` selects both the `CB_VERSION` lookup and the tag files. The selected source is authoritative; a missing file is an error and is not fetched from the other source.
 - `--base-url` is a custom raw URL template that must contain `{tag}` and requires an explicit `--release`; `latest` is not resolved for custom URLs.
-- `cb_install.sh` keeps its own installation directory, variant, and source (unless overridden), but updates to `master/LATEST` unless `--release` is given.
+- `cb_install.sh` keeps its own installation directory, variant, and source (unless overridden), but updates to `master/CB_VERSION` unless `--release` is given.
+- Global and `--simple` installs require a matching `CB_VERSION` in the tag. Both scripts read it from their own directory. Upgrade older installers using the new `master/install.sh`.
 - Query installed versions without loading a project `cb.conf`: `cb.sh --version` or `cb.py --version`.
-- Tags and tag files are immutable. Push the tag before advancing `master/LATEST`; each remote determines `latest` only from its own branch state.
-- Release process: [RELEASING.md](RELEASING.md)
+- To bump the core version, edit only the root `CB_VERSION` file. Write a single Git tag such as `v0.0.1` or `v0.0.1-rc.1`, commit the change, and tag that commit with the same value. On each remote, push the tag before pushing `master`. Keep published tags immutable.
 
 After global install, use the full path to run it from any project directory:
 
@@ -177,10 +177,11 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | bash -s 
 
 Notes:
 
-- A simple install moves existing `.vscode`, `cb.py`, `cb.sh`, `cb.conf`, and `cmake/ez_custom_func.cmake` to `cbuild_bak/` before installing replacements.
+- A simple install moves existing `.vscode`, `cb.py`, `cb.sh`, `CB_VERSION`, `cb.conf`, and `cmake/ez_custom_func.cmake` to `cbuild_bak/` before installing replacements.
 - `--vscode [directory]` installs the four VS Code templates. Existing `.vscode` is moved to `<directory>/cbuild_bak/` first.
 - The installer never downloads, creates, replaces, or backs up project `.clangd`; the build scripts maintain it.
 - All required files are downloaded before replacement; a download failure leaves existing files untouched.
+- Global updates back up the scripts, `CB_VERSION`, and the installation manifest. If replacement fails, the installer attempts to restore the previous files. If recovery is incomplete, it keeps the backups and prints their location.
 - `--config [directory]` installs only `cb.conf`. An existing configuration is moved to `<directory>/cbuild_bak/` first.
 - If you do not use VSCode, only `cb.py` or `cb.sh` plus `cb.conf` is required.
 - `install.sh` does not generate or overwrite `.vscode/tasks.json`. The repository keeps the task files for users who still want to use VS Code's built-in Tasks manually.
@@ -209,7 +210,7 @@ Uninstall is local-only and does not query GitHub. It refuses `/`, your home dir
 For a project-local (simple) install, simply delete the installed files from your project directory:
 
 ```bash
-rm cb.py cb.sh cb.conf
+rm cb.py cb.sh CB_VERSION cb.conf
 rm -rf .vscode/ cmake/cbuild_bak/
 ```
 
@@ -471,7 +472,7 @@ class MyProjectConan(ConanFile):
 
 `CMAKE_TOOLCHAIN_FILE` accepts only one file. When `[vcpkg]` is enabled, cbuild generates `cbuild_toolchain.cmake` in the current build directory and passes it as the single entry point. The wrapper loads `[toolchain] custom_file` first, then vcpkg chainloads Conan's generated `conan_toolchain.cmake`.
 
-Use a project-root `vcpkg.json` to declare manifest dependencies. This repository's demo keeps Boost in `conanfile.py` and declares JsonCpp in `vcpkg.json`. For a first build, run:
+The demo installs Boost and JsonCpp through Conan by default. When you enable vcpkg in the project-root `cb.conf`, Conan installs only Boost and vcpkg installs JsonCpp from `vcpkg.json`. Use a fresh build directory when switching modes to avoid stale dependency files. For a first build, run:
 
 ```bash
 python cb.py --conan

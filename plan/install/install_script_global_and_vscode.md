@@ -10,7 +10,7 @@
 - 全局更新器名为 `cb_install.sh`，通过 `--uninstall` 卸载；`.install.cfg` 作为全局安装标记，并保留版本、变体及来源。
 - `--vscode [目录]` 安装四个 VS Code 模板；`--config [目录]`（别名 `--conf`）仅安装 `cb.conf`，默认目标为当前目录。
 - 项目级 `--simple` 和 `--vscode` 先完成全部下载，再将已有目标备份到 `cbuild_bak` 后发布；下载失败保留已有文件。安装器各模式均不下载、替换或备份 `.clangd`，由构建脚本维护。
-- 所有模式默认从所选源 `master/LATEST` 解析版本，也可用 `--release vX.Y.Z` 固定 tag，详见[版本化安装](release_versioned_install.md)。
+- 所有模式默认从所选源 `master/CB_VERSION` 解析版本，也可用 `--release vX.Y.Z` 固定 tag，详见[版本化安装](release_versioned_install.md)。
 
 ## 已知限制
 

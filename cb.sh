@@ -2,8 +2,6 @@
 
 set -euo pipefail
 
-CBUILD_VERSION="0.3.0"
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 CONFIG_FILE_CWD="$PWD/cb.conf"
 CONFIG_FILE="$CONFIG_FILE_CWD"
@@ -89,6 +87,24 @@ cmd_array_to_cmdline() {
     fi
   done
   printf '%s' "${out# }"
+}
+
+# Paths embedded in a batch file bypass Git Bash's argument conversion.
+msvc_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# Keep shell paths for filesystem operations and workspace-relative comparisons.
+display_path() {
+  if [[ "$OS_TYPE" == "windows" ]]; then
+    msvc_path "${1//\\//}"
+  else
+    printf '%s' "$1"
+  fi
 }
 
 run_with_msvc_env() {
@@ -235,7 +251,7 @@ ini_get() {
 
 load_config() {
   if [[ ! -f "$CONFIG_FILE" ]]; then
-    log_err "Config file not found: $CONFIG_FILE"
+    log_err "Config file not found: $(display_path "$CONFIG_FILE")"
     exit 1
   fi
 
@@ -321,9 +337,13 @@ resolve_compiler_and_bin_dir() {
   fi
 }
 
+msvc_enabled() {
+  [[ "$OS_TYPE" == "windows" && "$MSVC_ENABLE" == "true" && -n "$MSVC_ENV_SCRIPT" ]]
+}
+
 configure_compiler_pair() {
   [[ -n "$CONFIG_COMPILER" ]] || return 0
-  [[ "$OS_TYPE" != "windows" || "$MSVC_ENABLE" != "true" || -z "$MSVC_ENV_SCRIPT" ]] || return 0
+  msvc_enabled && return 0
   local resolved directory base prefix family version extension driver name nearby path
   local -a families=() drivers=()
   resolve_compiler_and_bin_dir "$CONFIG_COMPILER"
@@ -928,6 +948,10 @@ update_vscode_launch() {
     return 0
   fi
 
+  exe_path="${exe_path//\\//}"
+  if [[ "$OS_TYPE" == "windows" ]]; then
+    exe_path="${exe_path%.[eE][xX][eE]}"
+  fi
   if [[ "$exe_path" == "$SOURCE_DIR/"* ]]; then
     rel_path="${exe_path#"$SOURCE_DIR"/}"
     program_path="\${workspaceFolder}/${rel_path}"
@@ -1259,6 +1283,10 @@ profile_matches_compiler() {
 }
 
 generate_conan_profile() {
+  if msvc_enabled; then
+    log_err "Automatic Conan profile generation does not support MSVC; use the default profile or set [conan] build/host"
+    return 1
+  fi
   configured_compiler_info || return 1
   local name="" build host path line entry directory cpp_directory separator=":"
   build="$(trim "$CONAN_BUILD")"
@@ -1313,7 +1341,7 @@ prepare_conan_profiles() {
   host="$(trim "$CONAN_HOST")"
   [[ -n "$build" ]] || auto_build="true"
   [[ -n "$host" ]] || auto_host="true"
-  if [[ -n "$CONFIG_COMPILER" ]]; then
+  if [[ -n "$CONFIG_COMPILER" ]] && ! msvc_enabled; then
     configured_compiler_info || return 1
     executables="$COMPILER_EXECUTABLES"
     if [[ "$auto_build" == "true" || "$auto_host" == "true" ]]; then
@@ -1343,7 +1371,7 @@ prepare_conan_profiles() {
   CONAN_PROFILE_ARGS=()
   [[ -z "$build" ]] || CONAN_PROFILE_ARGS+=(--profile:build "$build")
   [[ -z "$host" ]] || CONAN_PROFILE_ARGS+=(--profile:host "$host")
-  log_info "Conan config: $CONFIG_FILE (script: $SCRIPT_DIR/cb.sh)"
+  log_info "Conan config: $(display_path "$CONFIG_FILE") (script: $(display_path "$SCRIPT_DIR/cb.sh"))"
   local profile_output build_source="configured" host_source="configured"
   if ! profile_output="$(conan profile show "${CONAN_PROFILE_ARGS[@]}" 2>&1)"; then
     log_err "$profile_output"
@@ -1374,7 +1402,12 @@ run_conan_install() {
     return 0
   fi
 
-  cmd=(conan install "$SOURCE_DIR" -s "build_type=$BUILD_TYPE" --output-folder "$BUILD_DIR" --build=missing)
+  local source_dir="$SOURCE_DIR" build_dir="$BUILD_DIR"
+  if msvc_enabled; then
+    source_dir="$(msvc_path "$source_dir")"
+    build_dir="$(msvc_path "$build_dir")"
+  fi
+  cmd=(conan install "$source_dir" -s "build_type=$BUILD_TYPE" --output-folder "$build_dir" --build=missing)
 
   cmd+=("${CONAN_PROFILE_ARGS[@]}")
 
@@ -1403,7 +1436,7 @@ run_conan_install() {
   fi
 
   log_info "$(cmd_array_to_cmdline "${cmd[@]}")"
-  if [[ "$OS_TYPE" == "windows" && "$MSVC_ENABLE" == "true" && -n "$MSVC_ENV_SCRIPT" ]]; then
+  if msvc_enabled; then
     run_with_msvc_env "$(cmd_array_to_cmdline "${cmd[@]}")"
   else
     PATH="${CMAKE_RUN_PATH_PREFIX}${CMAKE_RUN_PATH_PREFIX:+:}$PATH" "${cmd[@]}"
@@ -1448,7 +1481,7 @@ cmake_path() {
   if [[ "$path" != /* ]] && ! is_windows_abs_path "$path"; then
     path="$(cd "$(dirname "$path")" && pwd -P)/$(basename "$path")"
   fi
-  printf '%s' "${path//\\//}"
+  display_path "${path//\\//}"
 }
 
 get_vcpkg_toolchain_file() {
@@ -1586,11 +1619,13 @@ detect_toolchain_file() {
 }
 
 run_cmake_configure() {
-  if [[ "$OS_TYPE" == "windows" && "$MSVC_ENABLE" == "true" && -n "$MSVC_ENV_SCRIPT" ]]; then
-    local cmake_cmd
-    cmake_cmd="cmake -H\"${SOURCE_DIR}\" -B\"${BUILD_DIR}\" -G \"${GENERATOR}\" -DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
+  if msvc_enabled; then
+    local cmake_cmd source_dir build_dir
+    source_dir="$(msvc_path "$SOURCE_DIR")"
+    build_dir="$(msvc_path "$BUILD_DIR")"
+    cmake_cmd="cmake -H\"${source_dir}\" -B\"${build_dir}\" -G \"${GENERATOR}\" -DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
     if [[ -n "$CMAKE_TOOLCHAIN_FILE" ]]; then
-      cmake_cmd+=" -DCMAKE_TOOLCHAIN_FILE=\"${CMAKE_TOOLCHAIN_FILE}\""
+      cmake_cmd+=" -DCMAKE_TOOLCHAIN_FILE:FILEPATH=\"${CMAKE_TOOLCHAIN_FILE}\""
     fi
     if (( ${#CMAKE_DEFINE_ARGS[@]} > 0 )); then
       cmake_cmd+=" $(cmd_array_to_cmdline "${CMAKE_DEFINE_ARGS[@]}")"
@@ -1605,7 +1640,7 @@ run_cmake_configure() {
     cmd+=("${CMAKE_COMPILER_ARGS[@]}")
   fi
   if [[ -n "$CMAKE_TOOLCHAIN_FILE" ]]; then
-    cmd+=("-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE")
+    cmd+=("-DCMAKE_TOOLCHAIN_FILE:FILEPATH=$CMAKE_TOOLCHAIN_FILE")
   fi
   cmd+=("${CMAKE_DEFINE_ARGS[@]}")
   log_info "$(cmd_array_to_cmdline "${cmd[@]}")"
@@ -1623,9 +1658,10 @@ run_cmake_build() {
   cmake_major="${cmake_ver%.*}"
   cmake_minor="${cmake_ver#*.}"
 
-  if [[ "$OS_TYPE" == "windows" && "$MSVC_ENABLE" == "true" && -n "$MSVC_ENV_SCRIPT" ]]; then
-    local build_cmd
-    build_cmd="cmake --build \"${BUILD_DIR}\" --target ${BUILD_TARGET}"
+  if msvc_enabled; then
+    local build_cmd build_dir
+    build_dir="$(msvc_path "$BUILD_DIR")"
+    build_cmd="cmake --build \"${build_dir}\" --target ${BUILD_TARGET}"
     if (( cmake_major > 3 || (cmake_major == 3 && cmake_minor >= 12) )); then
       build_cmd+=" -j${PARALLEL_JOBS}"
     else
@@ -1663,10 +1699,10 @@ run_application() {
   fi
 
   if [[ ! -f "$exe_path" ]]; then
-    log_err "The executable file: $exe_path cannot be found."
+    log_err "The executable file: $(display_path "$exe_path") cannot be found."
     exit 1
   fi
-  log_info "Running $exe_path"
+  log_info "Running $(display_path "$exe_path")"
   "$exe_path"
 }
 
@@ -1677,10 +1713,10 @@ clean_build() {
     source_real="$(cd "$SOURCE_DIR" && pwd -P)"
     build_real="$(cd "$BUILD_DIR" && pwd -P)"
     if [[ "$source_real" == "$build_real" || "$source_real" == "${build_real%/}/"* ]]; then
-      log_err "Refusing to clean source directory or its ancestor: $BUILD_DIR"
+      log_err "Refusing to clean source directory or its ancestor: $(display_path "$BUILD_DIR")"
       return 1
     fi
-    log_info "Cleaning $BUILD_DIR"
+    log_info "Cleaning $(display_path "$BUILD_DIR")"
     rm -rf "$BUILD_DIR"
   fi
   rm -f "$SOURCE_DIR/build/compile_commands.json"
@@ -1718,7 +1754,20 @@ main() {
   local arg
   for arg in "$@"; do
     case "$arg" in
-    -V|--version) printf 'cbuild %s\n' "$CBUILD_VERSION"; exit 0 ;;
+    -V|--version)
+      local version
+      if [[ ! -f "$SCRIPT_DIR/CB_VERSION" ]]; then
+        log_err "CB_VERSION file not found: $(display_path "$SCRIPT_DIR/CB_VERSION")"
+        exit 1
+      fi
+      version="$(< "$SCRIPT_DIR/CB_VERSION")"
+      version="${version%$'\r'}"
+      if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+        log_err "Invalid version in $(display_path "$SCRIPT_DIR/CB_VERSION")"
+        exit 1
+      fi
+      printf 'cbuild %s\n' "${version#v}"
+      exit 0 ;;
     -h|--help) print_help; exit 0 ;;
     esac
   done
@@ -1772,7 +1821,7 @@ main() {
 
   if [[ "$SHOULD_BUILD" == "true" ]]; then
     if [[ ! -f "$BUILD_DIR/CMakeCache.txt" ]]; then
-      log_err "Build directory is not configured: $BUILD_DIR; run -g/--generate first"
+      log_err "Build directory is not configured: $(display_path "$BUILD_DIR"); run -g/--generate first"
       exit 1
     fi
     run_cmake_build
@@ -1790,7 +1839,7 @@ main() {
         if has_vscode_launch; then
           update_vscode_launch
         fi
-        log_info "exec: $exe_path"
+        log_info "exec: $(display_path "$exe_path")"
       fi
     fi
     update_cpp_properties

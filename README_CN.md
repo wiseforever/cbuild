@@ -58,7 +58,7 @@ python -m pip install conan
 
 ## 全局安装
 
-默认安装方式是全局安装：会将 `cb.py` 或 `cb.sh` 以及 `cb_install.sh` 安装到共享目录。`-g` 与 `--global` 也可显式使用。全局安装不会安装 `cb.conf`。
+默认安装方式是全局安装：会将 `cb.py` 或 `cb.sh` 以及 `CB_VERSION`、`cb_install.sh` 安装到共享目录。`-g` 与 `--global` 也可显式使用。全局安装不会安装 `cb.conf`。
 
 ### GitHub
 
@@ -88,29 +88,29 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | bash -s 
 
 ### 版本选择
 
-所有下载模式默认安装所选源 `master/LATEST` 中记录的 tag。安装器只读取一次，随后所有文件都从该不可变 tag 下载。不需要 GitHub API、Release 附件或额外的指针分支；GitHub 与 Gitee 各自使用自己仓库的 `master/LATEST`。
+所有下载模式默认安装所选源 `master/CB_VERSION` 中记录的 tag。安装器只读取一次，随后所有文件都从该不可变 tag 下载。不需要 GitHub API、Release 附件或额外的指针分支；GitHub 与 Gitee 各自使用自己仓库的 `master/CB_VERSION`。
 
 ```bash
 # 固定版本（--global、--simple、--config、--vscode、--format 均支持）
 curl -fsSL https://raw.githubusercontent.com/wiseforever/cbuild/master/install.sh | \
-  bash -s -- --release v0.2.0 --python
+  bash -s -- --release vX.Y.Z --python
 
 # 仅使用 Gitee：版本号和 tag 文件都来自 Gitee 镜像
 curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | \
   bash -s -- --source gitee
 
 # 为项目安装指定版本的 cb.conf 或 VS Code 模板
-~/.cbuild/cb_install.sh --config /path/to/project --release v0.2.0
-~/.cbuild/cb_install.sh --vscode /path/to/project --release v0.2.0
+~/.cbuild/cb_install.sh --config /path/to/project --release vX.Y.Z
+~/.cbuild/cb_install.sh --vscode /path/to/project --release vX.Y.Z
 ```
 
-- `--release latest`（默认）读取 `<source>/master/LATEST`；显式 tag（如 `v0.2.0`）完全跳过这次查询。
-- `--source github|gitee` 同时决定 `LATEST` 和 tag 文件来源。所选源是唯一来源，文件缺失会直接报错，不会从另一个源补取。
+- `--release latest`（默认）读取 `<source>/master/CB_VERSION`；显式 tag（如 `vX.Y.Z`）完全跳过这次查询。
+- `--source github|gitee` 同时决定 `CB_VERSION` 和 tag 文件来源。所选源是唯一来源，文件缺失会直接报错，不会从另一个源补取。
 - `--base-url` 是必须包含 `{tag}` 的自定义 URL 模板，并要求显式 `--release`；自定义 URL 不解析 `latest`。
-- `cb_install.sh` 默认保留自身安装目录、变体和来源（显式参数优先），但版本默认跟随 `master/LATEST`；需要固定时加 `--release`。
+- `cb_install.sh` 默认保留自身安装目录、变体和来源（显式参数优先），但版本默认跟随 `master/CB_VERSION`；需要固定时加 `--release`。
+- 全局和 `--simple` 安装均要求目标 tag 中的 `CB_VERSION` 与 tag 完全一致。脚本从自身目录读取 `CB_VERSION`。旧安装器需通过新版 `master/install.sh` 更新。
 - 查询已安装版本不依赖项目 `cb.conf`：`cb.sh --version` 或 `cb.py --version`。
-- tag 和 tag 内文件不可变；先推 tag，再推进 `master/LATEST`。每个远端只以自己的分支状态为准。
-- 发布流程：[RELEASING.md](RELEASING.md)
+- 升级核心版本只需编辑根目录的 `CB_VERSION`，写入一行完整的 Git 标签，如 `v0.0.1` 或 `v0.0.1-rc.1`。提交后在该提交上创建同名标签。每个远端都应先推送标签，再推送 `master`。已发布的标签保持不变。
 
 全局安装后，在项目目录中通过完整路径使用：
 
@@ -179,10 +179,11 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | bash -s 
 
 前提：
 
-- 项目级 `--simple` 安装会先将已有 `.vscode`、`cb.py`、`cb.sh`、`cb.conf` 和 `cmake/ez_custom_func.cmake` 移至 `cbuild_bak/`，再安装新文件。
+- 项目级 `--simple` 安装会先将已有 `.vscode`、`cb.py`、`cb.sh`、`CB_VERSION`、`cb.conf` 和 `cmake/ez_custom_func.cmake` 移至 `cbuild_bak/`，再安装新文件。
 - `--vscode [目录]` 安装四个 VS Code 模板；已有 `.vscode` 会先移至 `<目录>/cbuild_bak/`。
 - 安装器不会下载、创建、替换或备份项目 `.clangd`；该文件由构建脚本维护。
 - 替换前会先下载全部必需文件；下载失败时保留已有文件。
+- 全局更新会先备份脚本、`CB_VERSION` 和安装记录。替换失败时安装器会尝试恢复原文件，恢复不完整时会保留备份并输出路径。
 - `--config [目录]` 仅安装 `cb.conf`；若已有配置，会先移至 `<目录>/cbuild_bak/`。
 - 若不需要使用 VSCode 可以不依赖 `.vscode` 目录，仅仅需要 `cb.py` 或 `cb.sh` 与 `cb.conf` 文件即可。
 - `install.sh` 安装 VS Code 模板时不包含 `.vscode/tasks.json`；仓库提供的 task 文件可供 VS Code 内置 Tasks 手动参考。
@@ -212,7 +213,7 @@ curl -fsSL https://raw.githubusercontent.com/wiseforever/cbuild/master/install.s
 对于通过普通（simple）模式安装到项目的文件，直接删除即可：
 
 ```bash
-rm cb.py cb.sh cb.conf
+rm cb.py cb.sh CB_VERSION cb.conf
 rm -rf .vscode/ cmake/cbuild_bak/
 ```
 
@@ -483,7 +484,7 @@ class MyProjectConan(ConanFile):
 
 `CMAKE_TOOLCHAIN_FILE` 只能传入一个文件。启用 `[vcpkg]` 后，cbuild 会在当前构建目录生成 `cbuild_toolchain.cmake`，并将它作为唯一入口：它先加载 `[toolchain] custom_file`，再由 vcpkg chainload Conan 生成的 `conan_toolchain.cmake`。
 
-项目根目录的 `vcpkg.json` 使用 vcpkg manifest 模式声明依赖；本仓库示例将 Boost 保留在 `conanfile.py`，将 JsonCpp 放在 `vcpkg.json`。首次构建依次执行：
+本仓库示例默认通过 Conan 安装 Boost 和 JsonCpp。启用项目根目录 `cb.conf` 中的 `[vcpkg] enable` 后，Conan 只安装 Boost，vcpkg 根据 `vcpkg.json` 安装 JsonCpp。切换模式时请使用新的构建目录，避免复用旧的依赖配置。首次构建依次执行：
 
 ```bash
 python cb.py --conan

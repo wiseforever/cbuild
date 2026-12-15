@@ -111,7 +111,7 @@
                     "type": "string",
                     "default": "latest",
                     "scope": "window",
-                    "description": "cbuild version used by global installation and project config/template commands: latest version from the source's master/LATEST, or a tag such as v0.2.0. Built-in installation commands pass this value as --release. Custom bootstrapCommands are not modified."
+                    "description": "cbuild version used by global installation and project config/template commands: latest version from the source's master/CB_VERSION, or a tag such as vX.Y.Z. Built-in installation commands pass this value as --release. Custom bootstrapCommands are not modified."
                 },
                 "cbuild.pythonCommand": {
                     "type": "string",

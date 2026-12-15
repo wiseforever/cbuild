@@ -42,8 +42,36 @@ if [[ -n "$script_parent" && -f "$script_parent/.install.cfg" ]]; then
 fi
 
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
-cleanup() { [[ -z "$staging_dir" ]] || rm -rf -- "$staging_dir"; }
+rollback_dir=""
+cleanup() {
+    local name saved target staged failed=false
+    if [[ -n "$rollback_dir" ]]; then
+        trap '' INT TERM HUP
+        for name in "${managed_files[@]}"; do
+            saved="$rollback_dir/$name"
+            target="$global_install_dir/$name"
+            staged="$staging_dir/${name/cb_install.sh/install.sh}"
+            # A staged file still present was never published. The other
+            # variant and the legacy uninstaller are only ever removed.
+            if [[ -f "$target" && ( -f "$staged" || "$name" == "$other_tool" || "$name" == cb_uninstall.sh ) ]]; then
+                continue
+            fi
+            if [[ -f "$saved" ]]; then
+                mv -f -- "$saved" "$target" || failed=true
+            else
+                rm -f -- "$target" || failed=true
+            fi
+        done
+        if [[ "$failed" == true ]]; then
+            printf 'Rollback incomplete. Recovery files retained in %s\n' "$rollback_dir" >&2
+            return 1
+        fi
+        printf 'Global installation rolled back.\n' >&2
+    fi
+    [[ -z "$staging_dir" ]] || rm -rf -- "$staging_dir"
+}
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -63,7 +91,7 @@ Options:
   -s, --simple      Install to current project
   -g, --global      Install globally (default)
   --prefix <dir>    Global install directory (default: ~/.cbuild)
-  --release <tag>   Version tag such as v0.2.0; default: tag in source master/LATEST
+  --release <tag>   Version tag such as vX.Y.Z; default: tag in source master/CB_VERSION
   --source <name>   Preferred tag file source: github (default) or gitee
   --base-url <url>  Custom raw URL template containing {tag}; no public fallback
   --vscode [dir]    Install only .vscode templates (default: current directory)
@@ -73,7 +101,7 @@ Options:
   --yes             Skip the uninstall confirmation (required when non-interactive)
   -h, --help        Show this help
 
-All download modes default to the tag in the selected source's master/LATEST.
+All download modes default to the tag in the selected source's master/CB_VERSION.
 An explicit version downloads that tag directly without this lookup.
 cb_install.sh keeps its installation directory and variant unless overridden.
 Do not run concurrent installations/updates into the same directory.
@@ -187,16 +215,17 @@ valid_tag() {
 
 staging_dir="$(mktemp -d "${TMPDIR:-/tmp}/cbuild-install.XXXXXX")"
 if [[ "$release" == "latest" ]]; then
-    [[ -z "$custom_base_url" ]] || fail "--base-url requires an explicit --release; latest is read from the selected source's master/LATEST"
+    [[ -z "$custom_base_url" ]] || fail "--base-url requires an explicit --release; latest is read from the selected source's master/CB_VERSION"
     case "$source_name" in
-        gitee) latest_url="https://gitee.com/wiseforever/cbuild/raw/master/LATEST" ;;
-        *) latest_url="https://raw.githubusercontent.com/wiseforever/cbuild/master/LATEST" ;;
+        gitee) latest_url="https://gitee.com/wiseforever/cbuild/raw/master/CB_VERSION" ;;
+        *) latest_url="https://raw.githubusercontent.com/wiseforever/cbuild/master/CB_VERSION" ;;
     esac
     latest_file="$staging_dir/latest-tag"
     _download_one "$latest_url" "$latest_file" ||
-        fail "Cannot read $latest_url. Use --release vX.Y.Z or push LATEST to that source."
-    release="$(tr -d ' \r\n' < "$latest_file")"
-    valid_tag "$release" || fail "Invalid LATEST at $latest_url; expected one tag such as v0.2.0"
+        fail "Cannot read $latest_url. Use --release vX.Y.Z or push CB_VERSION to that source."
+    release="$(< "$latest_file")"
+    release="${release%$'\r'}"
+    valid_tag "$release" || fail "Invalid CB_VERSION at $latest_url; expected one tag such as vX.Y.Z"
 fi
 valid_tag "$release" || fail "Invalid release tag: $release (expected vX.Y.Z or vX.Y.Z-rc.1)"
 
@@ -221,8 +250,8 @@ selected_tool="cb.sh"
 [[ "$install_variant" != "python" ]] || selected_tool="cb.py"
 vscode_files=(.vscode/c_cpp_header.code-snippets .vscode/c_cpp_properties.json .vscode/launch.json .vscode/settings.json)
 case "$mode" in
-    global) files=("$selected_tool" install.sh) ;;
-    simple) files=("${vscode_files[@]}" "$selected_tool" cb.conf cmake/ez_custom_func.cmake) ;;
+    global) files=("$selected_tool" CB_VERSION install.sh) ;;
+    simple) files=("${vscode_files[@]}" "$selected_tool" CB_VERSION cb.conf cmake/ez_custom_func.cmake) ;;
     vscode) files=("${vscode_files[@]}") ;;
     config) files=(cb.conf) ;;
     format) files=(.clang-format) ;;
@@ -232,18 +261,12 @@ for relative in "${files[@]}"; do
         fail "Failed to download $relative from $release. Existing installation/project preserved."
 done
 
-# The selected tool carries CBUILD_VERSION. Verify it against the tag before
-# touching an installation or project; config/template-only modes download no
-# script, so they rely on the tag itself being immutable.
+# Validate the tagged CB_VERSION before changing any existing files.
 if [[ "$mode" == "global" || "$mode" == "simple" ]]; then
-    staged_tool="$staging_dir/$selected_tool"
-    case "$selected_tool" in
-        cb.sh) tool_version="$(sed -nE 's/^CBUILD_VERSION="([^"]+)"$/\1/p' "$staged_tool" | head -n1)" ;;
-        cb.py) tool_version="$(sed -nE 's/^CBUILD_VERSION = "([^"]+)"$/\1/p' "$staged_tool" | head -n1)" ;;
-    esac
-    [[ -n "$tool_version" ]] || fail "Cannot read CBUILD_VERSION from downloaded $selected_tool; existing files preserved"
-    [[ "v$tool_version" == "$release" || "$release" == "v$tool_version"-* ]] ||
-        fail "Downloaded $selected_tool ($tool_version) does not match $release; existing files preserved"
+    tool_version="$(< "$staging_dir/CB_VERSION")"
+    tool_version="${tool_version%$'\r'}"
+    [[ "$tool_version" == "$release" ]] ||
+        fail "Downloaded CB_VERSION does not match $release. Existing installation/project preserved."
 fi
 
 update_shell_rc() {
@@ -275,15 +298,26 @@ if [[ "$mode" == "global" ]]; then
         printf 'INSTALL_VARIANT="%s"\n' "$install_variant"
         printf 'INSTALL_SOURCE="%s"\n' "$source_name"
     } > "$staging_dir/.install.cfg"
+    # Snapshot only installer-owned files, including the variant being removed.
+    other_tool=cb.py
+    [[ "$selected_tool" != cb.py ]] || other_tool=cb.sh
+    managed_files=("$selected_tool" "$other_tool" cb_install.sh cb_uninstall.sh CB_VERSION .install.cfg)
+    mkdir "$staging_dir/previous"
+    for name in "${managed_files[@]}"; do
+        target="$global_install_dir/$name"
+        if [[ -e "$target" || -L "$target" ]]; then
+            [[ -f "$target" && ! -L "$target" ]] || fail "Expected a regular file: $target"
+            cp -p -- "$target" "$staging_dir/previous/$name"
+        fi
+    done
+    # Arm the EXIT trap only after all backups are complete.
+    rollback_dir="$staging_dir/previous"
     mv -f "$staging_dir/$selected_tool" "$global_install_dir/$selected_tool"
     mv -f "$staging_dir/install.sh" "$global_install_dir/cb_install.sh"
+    rm -f "$global_install_dir/cb_uninstall.sh" "$global_install_dir/$other_tool"
+    mv -f "$staging_dir/CB_VERSION" "$global_install_dir/CB_VERSION"
     mv -f "$staging_dir/.install.cfg" "$global_install_dir/.install.cfg"
-    rm -f "$global_install_dir/cb_uninstall.sh"
-    if [[ "$install_variant" == "python" ]]; then
-        rm -f "$global_install_dir/cb.sh"
-    else
-        rm -f "$global_install_dir/cb.py"
-    fi
+    rollback_dir=""
     printf 'Globally installed %s (%s) to: %s\n' "$install_variant" "$release" "$global_install_dir"
     update_shell_rc "$global_install_dir"
     exit 0
@@ -309,7 +343,7 @@ backup_file() {
 }
 case "$mode" in
     simple)
-        for relative in .vscode cb.sh cb.py cb.conf cmake/ez_custom_func.cmake; do backup_file "$relative"; done
+        for relative in .vscode cb.sh cb.py CB_VERSION cb.conf cmake/ez_custom_func.cmake; do backup_file "$relative"; done
         ;;
     vscode) backup_file .vscode ;;
     config) backup_file cb.conf ;;
