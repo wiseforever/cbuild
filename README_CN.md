@@ -4,6 +4,8 @@
 
 一个轻量级的 C/C++ 项目构建工作流工具，提供 Python 和 Bash 两种脚本实现，可选 VSCode 集成与 Conan 包管理支持。
 
+可选的 **CBuild Tools** 扩展由独立仓库 `cbuild-plugin-vscode` 维护，VSIX 安装步骤见该仓库的 `docs/package.md`。本仓库继续提供通过 `--vscode` 安装的项目模板。
+
 ## 目录
 
 - [快速开始](#快速开始)

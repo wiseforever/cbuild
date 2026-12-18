@@ -4,6 +4,8 @@
 
 This repository provides a lightweight build workflow for C/C++ projects, with optional VSCode integration and Conan support.
 
+The optional **CBuild Tools** extension lives in the separate `cbuild-plugin-vscode` repository. See `docs/package.md` there for VSIX installation. This repository still provides the project templates installed by `--vscode`.
+
 ## Table of Contents
 
 - [Quick Start](#quick-start)

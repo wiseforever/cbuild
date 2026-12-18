@@ -25,4 +25,4 @@
 - [构建目标参数](../build/build_target_arguments.md)
 - [命令行构建类型](../build/command_build_type_arguments.md)
 - [全局安装](../install/install_script_global_and_vscode.md)
-- [VS Code 插件](../vscode/vscode_cbuild_tools.md)
+- VS Code 插件规划见独立仓库 `cbuild-plugin-vscode` 的 `plan/vscode/vscode_cbuild_tools.md`。
