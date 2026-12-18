@@ -9,9 +9,8 @@
 - Ninja 路径解析和程序列表同时支持 C/C++ 链接规则及冒号后的空白。
 - 构建成功以 CMake 退出状态为准。库和自定义 target 不要求生成可执行文件，程序日志及 VS Code 启动路径更新为可选步骤；运行操作严格检查程序。
 - 构建目录缓存记录对应的构建类型，类型变化时重新计算；`-t` 持久修改配置，动作参数临时覆盖类型。
-- 插件和安装器先查 PATH，再查默认 `~/.cbuild` 或配置的备用目录；每级 Bash 优先。Windows 使用 `where $PATH:<文件名>` 限定搜索范围。
-- 全局安装默认 Bash；插件内置源显式选择全局 Bash/Python，项目模板和配置使用独立入口。
-- 内置安装以配置目录为 `--prefix`，不自动把 PATH 脚本所在目录推断为更新目标。
+- 首次全局安装默认将 Bash 脚本安装到 `~/.cbuild`。命令行可通过 `--python` 选择 Python，通过 `--prefix` 指定安装目录。
+- 全局及项目级安装在 Unix 平台均为所选脚本设置可执行权限。
 
 ## 并发安装限制
 
@@ -25,4 +24,3 @@
 - [构建目标参数](../build/build_target_arguments.md)
 - [命令行构建类型](../build/command_build_type_arguments.md)
 - [全局安装](../install/install_script_global_and_vscode.md)
-- VS Code 插件规划见独立仓库 `cbuild-plugin-vscode` 的 `plan/vscode/vscode_cbuild_tools.md`。
