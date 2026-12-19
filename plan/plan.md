@@ -12,7 +12,7 @@
 | 构建 | [编译器与构建类型配置](build/build_type_config_write.md) | 已完成 |
 | 构建 | [命令行构建类型](build/command_build_type_arguments.md) | 已完成 |
 | 构建 | [构建目标参数](build/build_target_arguments.md) | 已完成 |
-| 构建 | [CMake 输出路径解析](build/cmake_output_path_resolution.md) | 已完成 |
+| 构建 | [CMake 可执行目标与输出路径](build/cmake_output_path_resolution.md) | 已完成 |
 | 构建 | [CMake 自定义宏](build/cmake_defines.md) | 已完成 |
 | 依赖 | [按配置的编译器命名并使用 Conan profile](dependencies/conan_gcc_profiles.md) | 已完成 |
 | 依赖 | [Conan 与 vcpkg 组合工具链](dependencies/conan_vcpkg_toolchain.md) | 已完成 |

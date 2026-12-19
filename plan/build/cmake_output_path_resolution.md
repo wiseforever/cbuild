@@ -5,7 +5,8 @@
 ## 路径规则
 
 - Bash/Python 对 POSIX 和 Windows 绝对路径保留原值，仅对相对路径补充 `BUILD_DIR`；`-b`、`-r` 和 VS Code 启动路径更新复用该逻辑。
-- Ninja 解析同时支持 `C_EXECUTABLE_LINKER__` 和 `CXX_EXECUTABLE_LINKER__`，可执行文件列表支持冒号后的空白。
+- 兼容 CMake 3.10。Ninja 从可执行目标的链接段标题读取目标名，从链接规则提取主输出。Makefiles 从 `Makefile2` 识别目标目录，从 `build.make` 提取程序路径。
+- 两版均按 CMake 目标名精确匹配。默认构建、默认运行和默认调试路径按 `all` 的直接和间接依赖筛选程序。指定目标时只匹配该目标，不受默认构建范围限制。
 - 完整路径采用词法规范化，清理 `/./` 和可折叠的 `..`，不解析符号链接，不要求目标已经存在。
 - 同一规范化规则用于配置阶段的 `SOURCE_DIR`、`BUILD_DIR`，覆盖 CMake 参数及清理日志。
 

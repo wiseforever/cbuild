@@ -126,8 +126,8 @@ COMPILER_TYPE = None
 COMPILER_EXEC_P = []
 CMAKE_TOOLCHAIN_FILE = None
 CMAKE_RUN_ENV = None
-BUILD_TARGET = "all"
-EXEC_NAME = None
+BUILD_TARGET = None
+RUN_TARGET = None
 
 # -------------------- 系统识别 --------------------
 OS_TYPE = platform.system().lower()
@@ -276,92 +276,138 @@ def rm_rf(path):
     except Exception as e:
         log.warning(f"Failed to remove {path}: {e}")
 
+def _ninja_targets(filename, default_only):
+    # CMake escapes punctuation in the linker rule ID. The section header
+    # retains the actual target name, including dots and configuration suffixes.
+    targets, groups = [], {}
+    name = None
+    token = re.compile(r"(?:\$[ $:]|[^ $]|\$(?![ $:]))+")
+    header = "# Link build statements for EXECUTABLE target "
+    with open(filename, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            if line.startswith(header):
+                name = line[len(header):].strip()
+            if not line.startswith("build "):
+                continue
+            output, sep, rule = line[6:].strip().partition(": ")
+            if not sep:
+                continue
+            if default_only:
+                # Includes implicit and order-only dependencies (| and ||).
+                inputs = [key for key in token.findall(rule)[1:] if key not in ("|", "||", "|@")]
+                for key in token.findall(output):
+                    if key != "|":
+                        groups[key] = inputs
+            if name and re.match(r"\w+_EXECUTABLE_LINKER", rule):
+                primary = token.match(output)[0]
+                path = re.sub(r"\$([ $:])", r"\1", primary)
+                targets.append((name, path, primary))
+                name = None
+    return targets, groups
+
+
+def _make_path(value):
+    return value.strip().strip('"').replace("\\ ", " ").replace("\\#", "#").replace("$$", "$").replace("\\", "/")
+
+
+def _make_targets(filename):
+    # Makefile2 contains only active targets. The .dir/build dependency is
+    # relative to the top-level build tree, including for add_subdirectory().
+    targets, groups, seen = [], {}, set()
+    with open(filename, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            key, sep, dep = line.rstrip().partition(":")
+            if not sep or not key.endswith("all"):
+                continue
+            key = _make_path(key)
+            if key != "all" and not key.endswith("/all"):
+                continue
+            groups.setdefault(key, [])
+            if dep.strip():
+                groups[key].append(_make_path(dep))
+            if not key.endswith(".dir/all") or key in seen:
+                continue
+            seen.add(key)
+            directory = key[:-4]
+            name = os.path.basename(directory)[:-4]
+            build_file = os.path.join(BUILD_DIR, directory, "build.make")
+            if not os.path.isfile(build_file):
+                continue
+            with open(build_file, encoding="utf-8", errors="replace") as rules:
+                executable = False
+                for rule in rules:
+                    if re.search(r"Linking \w+ executable | -E vs_link_exe ", rule):
+                        executable = True
+                    if not re.search(r"\.dir[/\\]build:\s+", rule):
+                        continue
+                    # With CMAKE_RULE_MESSAGES=OFF, inspect the native link command.
+                    link = os.path.join(BUILD_DIR, directory, "link.txt")
+                    if not executable and os.path.isfile(link):
+                        with open(link, encoding="utf-8", errors="replace") as f:
+                            command = f.read()
+                        executable = " -o " in command and not re.search(
+                            r"(?:^|\s)-(?:shared|dynamiclib|bundle)(?:\s|$)", command)
+                    if executable:
+                        targets.append((name, _make_path(rule.split("build:", 1)[1]), key))
+                    break
+    return targets, groups
+
+
+def exec_targets(target_name=None, default_only=False):
+    """Return (CMake target, executable path) pairs in generated rule order."""
+    ninja = os.path.join(BUILD_DIR, "build.ninja")
+    multi = os.path.join(BUILD_DIR, "CMakeFiles", f"impl-{BUILD_TYPE}.ninja")
+    make = os.path.join(BUILD_DIR, "CMakeFiles", "Makefile2")
+    try:
+        if os.path.isfile(ninja):
+            targets, groups = _ninja_targets(multi if os.path.isfile(multi) else ninja, default_only)
+        elif os.path.isfile(make):
+            targets, groups = _make_targets(make)
+        else:
+            if os.path.isfile(os.path.join(BUILD_DIR, "CMakeCache.txt")):
+                log.warning("Executable lookup requires Ninja or Makefiles build rules.")
+            else:
+                log.warning("Build directory is not configured. Run -g first.")
+            return []
+    except OSError as error:
+        log.warning(f"Cannot read build rules: {error}")
+        return []
+
+    root = "all" if "all" in groups else "all$:" + BUILD_TYPE
+    included = set()
+    if default_only:
+        pending = [root]
+        while pending:
+            key = pending.pop()
+            if key not in included:
+                included.add(key)
+                pending.extend(groups.get(key, []))
+
+    results = []
+    for name, path, key in targets:
+        if (target_name and name != target_name) or (default_only and key not in included):
+            continue
+        if not os.path.isabs(path) and not re.match(r"^[A-Za-z]:[\\/]", path):
+            path = os.path.join(BUILD_DIR, path)
+        results.append((name, os.path.normpath(path).replace("\\", "/")))
+    return results
+
+
 def get_exec_path(target_name=None):
-    """从构建系统文件解析可执行文件完整路径；失败则返回 None"""
+    targets = exec_targets(target_name, default_only=not target_name)
+    return targets[0][1] if targets else None
 
-    def resolve_output_path(path):
-        """Keep absolute paths emitted by older CMake generators absolute and clean."""
-        if os.path.isabs(path) or re.match(r"^[A-Za-z]:[\\/]", path):
-            return os.path.normpath(path)
-        # BUILD_DIR is absolute. Normalizing the completed path removes
-        # redundant '/./' and embedded '..' segments from CMake metadata.
-        return os.path.normpath(os.path.join(BUILD_DIR, path))
-
-    # 1. Ninja: 解析 build.ninja
-    ninja_file = os.path.join(BUILD_DIR, "build.ninja")
-    if os.path.isfile(ninja_file):
-        with open(ninja_file, "r") as f:
-            for line in f:
-                if target_name:
-                    # 指定了 target_name，优先匹配
-                    if re.match(rf'^build\s+\S+:\s*(?:C|CXX)_EXECUTABLE_LINKER__{re.escape(target_name)}[^a-zA-Z]', line):
-                        path_part = line.split()[1].rstrip(":")
-                        return resolve_output_path(path_part)
-                else:
-                    # 未指定，查找第一个可执行文件
-                    if re.match(r'^build\s+\S+:\s*(?:C|CXX)_EXECUTABLE_LINKER__', line):
-                        path_part = line.split()[1].rstrip(":")
-                        return resolve_output_path(path_part)
-
-    # 2. Unix Makefiles: 解析 link.txt
-    cmake_files_dir = os.path.join(BUILD_DIR, "CMakeFiles")
-    if os.path.isdir(cmake_files_dir):
-        for target_dir in os.listdir(cmake_files_dir):
-            link_file = os.path.join(cmake_files_dir, target_dir, "link.txt")
-            if os.path.isfile(link_file):
-                with open(link_file, "r") as f:
-                    m = re.search(r'-o\s+(\S+)', f.read())
-                    if m:
-                        exe_path = m.group(1)
-                        if target_name:
-                            # 检查是否匹配指定的 target_name
-                            exe_name = os.path.basename(exe_path)
-                            if exe_name == target_name:
-                                return resolve_output_path(exe_path)
-                        else:
-                            # 未指定，返回第一个
-                            return resolve_output_path(exe_path)
-
-    # 找不到可执行文件
-    return None
 
 def list_execs():
-    """列出所有可执行文件"""
-    execs = []
-
-    # 1. Ninja: 解析 build.ninja
-    ninja_file = os.path.join(BUILD_DIR, "build.ninja")
-    if os.path.isfile(ninja_file):
-        with open(ninja_file, "r") as f:
-            for line in f:
-                if re.match(r'^build\s+\S+:\s*(?:C|CXX)_EXECUTABLE_LINKER__', line):
-                    path_part = line.split()[1].rstrip(":")
-                    exe_name = os.path.basename(path_part)
-                    if exe_name not in execs:
-                        execs.append(exe_name)
-
-    # 2. Unix Makefiles: 解析 link.txt
-    cmake_files_dir = os.path.join(BUILD_DIR, "CMakeFiles")
-    if os.path.isdir(cmake_files_dir):
-        for target_dir in os.listdir(cmake_files_dir):
-            link_file = os.path.join(cmake_files_dir, target_dir, "link.txt")
-            if os.path.isfile(link_file):
-                with open(link_file, "r") as f:
-                    m = re.search(r'-o\s+(\S+)', f.read())
-                    if m:
-                        exe_path = m.group(1)
-                        exe_name = os.path.basename(exe_path)
-                        if exe_name not in execs:
-                            execs.append(exe_name)
-
-    if not execs:
-        log.warn("No executables found in build directory")
+    targets = exec_targets()
+    if not targets:
+        log.warning("No executable targets found")
         return False
-
-    log.info("Available executables:")
-    for exe in execs:
-        log.info(f"  - {exe}")
+    log.info("Available executable targets:")
+    for name, path in targets:
+        log.info(f"  - {name} -> {path}")
     return True
+
 
 def run_cmd(cmd, **kwargs):
     """Run a command; on failure print the command as a readable string instead of Python list format."""
@@ -411,7 +457,7 @@ def save_config():
     with open(CONFIG_FILE, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(result))
 
-def update_vscode_launch():
+def update_vscode_launch(exe_path=None):
     """更新 .vscode/launch.json 中的 program 路径，保留注释"""
     launch_json_path = os.path.join(SOURCE_DIR, ".vscode", "launch.json")
     if not os.path.isfile(launch_json_path):
@@ -422,9 +468,10 @@ def update_vscode_launch():
             content = f.read()
 
         prepare_build_dir(create=False)
-        exe_path = get_exec_path(EXEC_NAME)
         if exe_path is None:
-            log.warn("Cannot find executable path, skipping launch.json update")
+            exe_path = get_exec_path()
+        if exe_path is None:
+            log.warning("Cannot find executable path, skipping launch.json update")
             return
         if os.path.abspath(exe_path).startswith(os.path.abspath(SOURCE_DIR) + os.sep):
             rel_path = os.path.relpath(exe_path, SOURCE_DIR).replace(os.sep, '/')
@@ -438,7 +485,7 @@ def update_vscode_launch():
         # 保留前后的引号和 key，只替换路径
         new_content, n = re.subn(
             r'("program"\s*:\s*")[^"]*(")',
-            rf'\1{program_path}\2',
+            lambda match: match[1] + program_path + match[2],
             content
         )
 
@@ -473,21 +520,27 @@ SHOULD_CONFIGURE = False
 SHOULD_BUILD = False
 SHOULD_RUN = False
 SHOULD_CLEAN = False
-BUILD_TARGET = "all"
 EXIT_AFTER_TYPE_CHANGE = False  # 仅切换类型时立即退出
 CMAKE_DEFINE_ARGS = []
 
 def parse_args():
-    global BUILD_TYPE, SHOULD_CONAN_BUILD, SHOULD_CONAN_PROFILE, SHOULD_CONFIGURE, SHOULD_BUILD, SHOULD_RUN, SHOULD_CLEAN, BUILD_TARGET, EXIT_AFTER_TYPE_CHANGE, CMAKE_DEFINE_ARGS, EXEC_NAME, SHOULD_LIST_EXECS
+    global BUILD_TYPE, SHOULD_CONAN_BUILD, SHOULD_CONAN_PROFILE, SHOULD_CONFIGURE, SHOULD_BUILD, SHOULD_RUN, SHOULD_CLEAN, BUILD_TARGET, EXIT_AFTER_TYPE_CHANGE, CMAKE_DEFINE_ARGS, RUN_TARGET, SHOULD_LIST_EXECS
     args = sys.argv[1:]
     i = 0
-    BUILD_TARGET = "all"
+    BUILD_TARGET = None
     CMAKE_DEFINE_ARGS = []
-    EXEC_NAME = None
+    RUN_TARGET = None
     SHOULD_LIST_EXECS = False
 
     type_changed = False
-    had_action = False
+    # Check before -t can write configuration or editor files.
+    actions = [arg for arg in args if arg in (
+        "--conan-profile", "--conan-profle", "--conan", "-g", "--generate",
+        "-b", "--build", "-r", "--run", "-c", "--clean", "--list-execs",
+    )]
+    if len(actions) > 1:
+        log.error(f"Only one action is allowed: {actions[0]} and {actions[1]}")
+        sys.exit(1)
 
     while i < len(args):
         arg = args[i]
@@ -502,10 +555,10 @@ def parse_args():
             print("  -g | --generate [<type>]       运行 CMake 配置 / Run CMake configure only")
             print("  -D<name>=<value>               传递 CMake 定义（仅与 -g/--generate 一起使用）")
             print("  -D <name>=<value>              Pass a CMake definition (only with -g/--generate)")
-            print("  -b | --build [<type>] [--target <target>] [target]  构建项目 / Build the project")
-            print("  -r | --run [<type>] [exe_name] 运行程序 / Run the application")
+            print("  -b | --build [<type>] [--target <target>]  构建项目 / Build the project")
+            print("  -r | --run [<type>] [--target <target>]    按 CMake 目标运行 / Run executable target")
             print("  -c | --clean [<type>]          清理构建目录 / Clean build directory")
-            print("  --list-execs                   列出所有可执行文件 / List all executables")
+            print("  --list-execs                   列出可执行目标及路径 / List executable targets and paths")
             print("  -V | --version                 显示版本 / Show version")
             sys.exit(0)
 
@@ -540,18 +593,15 @@ def parse_args():
 
         elif arg in ("--conan-profle", "--conan-profile"):
             SHOULD_CONAN_PROFILE = True
-            had_action = True
 
         elif arg == "--conan":
             SHOULD_CONAN_BUILD = True
-            had_action = True
             if i + 1 < len(args) and not is_option_token(args[i + 1]) and args[i + 1].capitalize() in VALID_BUILD_TYPES:
                 BUILD_TYPE = args[i + 1].capitalize()
                 i += 1
 
         elif arg in ("-g", "--generate"):
             SHOULD_CONFIGURE = True
-            had_action = True
             if i + 1 < len(args) and not is_option_token(args[i + 1]) and args[i + 1].capitalize() in VALID_BUILD_TYPES:
                 BUILD_TYPE = args[i + 1].capitalize()
                 i += 1
@@ -566,39 +616,36 @@ def parse_args():
         elif arg.startswith("-D") and len(arg) > 2:
             CMAKE_DEFINE_ARGS.append(arg)
 
-        elif arg in ("-b", "--build"):
-            SHOULD_BUILD = True
-            had_action = True
-            if i + 1 < len(args) and not is_option_token(args[i + 1]) and args[i + 1].capitalize() in VALID_BUILD_TYPES:
+        elif arg in ("-b", "--build", "-r", "--run"):
+            building = arg in ("-b", "--build")
+            if building:
+                SHOULD_BUILD = True
+            else:
+                SHOULD_RUN = True
+            if i + 1 < len(args) and args[i + 1].capitalize() in VALID_BUILD_TYPES:
                 BUILD_TYPE = args[i + 1].capitalize()
                 i += 1
-            if i + 2 < len(args) and args[i + 1] == "--target":
-                BUILD_TARGET = args[i + 2]
+            if i + 1 < len(args) and args[i + 1] == "--target":
+                if i + 2 >= len(args) or not args[i + 2].strip() or is_option_token(args[i + 2]):
+                    log.error("--target requires a CMake target name")
+                    sys.exit(1)
+                if building:
+                    BUILD_TARGET = args[i + 2]
+                else:
+                    RUN_TARGET = args[i + 2]
                 i += 2
-            elif i + 1 < len(args) and not is_option_token(args[i + 1]):
-                BUILD_TARGET = args[i + 1]
-                i += 1
-
-        elif arg in ("-r", "--run"):
-            SHOULD_RUN = True
-            had_action = True
-            if i + 1 < len(args) and not is_option_token(args[i + 1]) and args[i + 1].capitalize() in VALID_BUILD_TYPES:
-                BUILD_TYPE = args[i + 1].capitalize()
-                i += 1
             if i + 1 < len(args) and not is_option_token(args[i + 1]):
-                EXEC_NAME = args[i + 1]
-                i += 1
+                log.error(f"{arg}: use --target <name> to specify a target")
+                sys.exit(1)
 
         elif arg in ("-c", "--clean"):
             SHOULD_CLEAN = True
-            had_action = True
             if i + 1 < len(args) and not is_option_token(args[i + 1]) and args[i + 1].capitalize() in VALID_BUILD_TYPES:
                 BUILD_TYPE = args[i + 1].capitalize()
                 i += 1
 
         elif arg == "--list-execs":
             SHOULD_LIST_EXECS = True
-            had_action = True
 
         else:
             log.error(f"Unknown option: {arg}")
@@ -610,7 +657,7 @@ def parse_args():
         log.error("CMake definitions (-D...) are only valid together with -g or --generate")
         sys.exit(1)
 
-    EXIT_AFTER_TYPE_CHANGE = (type_changed and not had_action)
+    EXIT_AFTER_TYPE_CHANGE = (type_changed and not actions)
 
 # -------------------- 构建目录 --------------------
 def detect_compiler_version(compiler_type, c_compiler_exec, cxx_compiler_exec,
@@ -1435,50 +1482,28 @@ def run_cmake_configure():
         return run_cmd(cmd, env=CMAKE_RUN_ENV)
 
 def run_cmake_build():
-    if CMAKE_VERSION >= (3, 12):
-        cmd = ["cmake", "--build", BUILD_DIR, "--target", BUILD_TARGET, f"-j{PARALLEL_JOBS}"]
-    else:
-        cmd = ["cmake", "--build", BUILD_DIR, "--target", BUILD_TARGET, "--", f"-j{PARALLEL_JOBS}"]
-    # print(cmd)
+    cmd = ["cmake", "--build", BUILD_DIR, "--config", BUILD_TYPE]
+    if BUILD_TARGET is not None:
+        cmd.extend(["--target", BUILD_TARGET])
+    # Older CMake forwards arguments after -- directly to the native tool.
+    if GENERATOR != "NMake Makefiles":
+        if CMAKE_VERSION < (3, 12):
+            cmd.append("--")
+        cmd.append(f"-j{PARALLEL_JOBS}")
+    if MSVC_ENABLE and MSVC_ENV_SCRIPT:
+        msvc_env = MSVC_ENV_SCRIPT.replace("/", "\\")
+        # cmd.exe interprets & and parentheses even in paths without spaces.
+        command = " ".join(f'"{arg}"' if re.search(r'[\s&()|<>^]', arg) else arg for arg in cmd)
+        log.info(command)
+        return subprocess.run(f'call "{msvc_env}" {HOST_ARCH} && {command}', shell=True, check=True)
     log.info(" ".join(f'"{c}"' if " " in c else c for c in cmd))
     return run_cmd(cmd, env=CMAKE_RUN_ENV)
 
-def run_msvc_build():
-    # 确保路径为反斜杠
-    msvc_env = MSVC_ENV_SCRIPT.replace("/", "\\")
-
-    # # 1. 配置 CMake
-    # cmake_configure_cmd = f'cmake -S "{SOURCE_DIR}" -B "{BUILD_DIR}" -G "{GENERATOR}" -DCMAKE_BUILD_TYPE={BUILD_TYPE}'
-    # if COMPILER_EXEC_P:
-    #     cmake_configure_cmd += " " + " ".join(COMPILER_EXEC_P)
-    # if CMAKE_TOOLCHAIN_FILE:
-    #     cmake_configure_cmd += f' -DCMAKE_TOOLCHAIN_FILE:FILEPATH="{CMAKE_TOOLCHAIN_FILE}"'
-
-    # # 在 cmd 中调用 vcvarsall.bat，然后执行 cmake 配置
-    # log.info(cmake_configure_cmd)
-    # subprocess.run(f'call "{msvc_env}" {HOST_ARCH} && {cmake_configure_cmd}', shell=True, check=True)
-
-    # # 2. 拷贝 compile_commands.json（用 Python 内部操作）
-    # copy_compile_commands()
-
-    # 3. 构建
-    if CMAKE_VERSION >= (3, 12):
-        cmake_build_cmd = f'cmake --build "{BUILD_DIR}" --target {BUILD_TARGET} -j{PARALLEL_JOBS}'
-    else:
-        cmake_build_cmd = f'cmake --build "{BUILD_DIR}" --target {BUILD_TARGET} -- -j{PARALLEL_JOBS}'
-    log.info(cmake_build_cmd)
-    subprocess.run(f'call "{msvc_env}" {HOST_ARCH} && {cmake_build_cmd}', shell=True, check=True)
-
-
 
 def run_application():
-    exe_path = get_exec_path(EXEC_NAME)
+    exe_path = get_exec_path(RUN_TARGET)
     if exe_path is None:
-        log.error("Cannot find executable path from build files. Please run 'cb.py -g' to configure and 'cb.py -b' to build first.")
-        sys.exit(1)
-    if OS_TYPE == "windows" and not exe_path.endswith(".exe"):
-        exe_path += ".exe"
-    exe_path = exe_path.replace("\\", "/")
+        raise RuntimeError(f"Executable target not found: {RUN_TARGET or '<default>'}. Use --list-execs.")
     if not os.path.isfile(exe_path):
         log.error(f"The executable file: {exe_path} cannot be found. ")
         sys.exit(1)
@@ -1520,8 +1545,6 @@ def run():
         return
 
     if SHOULD_CONAN_PROFILE:
-        if any((SHOULD_CONAN_BUILD, SHOULD_CONFIGURE, SHOULD_BUILD, SHOULD_RUN, SHOULD_CLEAN, SHOULD_LIST_EXECS)):
-            raise RuntimeError("--conan-profile must be used without other actions")
         generate_conan_profile()
         return
     if SHOULD_CONAN_BUILD:
@@ -1551,29 +1574,17 @@ def run():
     if SHOULD_BUILD:
         if not os.path.isfile(os.path.join(BUILD_DIR, "CMakeCache.txt")):
             raise RuntimeError(f"Build directory is not configured: {BUILD_DIR}; run -g/--generate first")
-        if MSVC_ENABLE and MSVC_ENV_SCRIPT:
-            run_msvc_build()
-        else:
-            # if run_cmake_configure():
-            #     copy_compile_commands()
-            #     if not run_cmake_build():
-            #         log.error("CMake build failed.")
-            # else:
-            #     log.error("CMake configure failed.")
-            if not run_cmake_build():
-                log.error("CMake build failed.")
+        run_cmake_build()
 
-        # Library/custom targets need not produce an executable. Only -r
-        # requires one; optional editor updates must not invalidate a build.
-        exe_path = get_exec_path(EXEC_NAME)
-        if exe_path:
-            if OS_TYPE == "windows" and not exe_path.endswith(".exe"):
-                exe_path += ".exe"
-            exe_path = exe_path.replace("\\", "/")
-            if os.path.isfile(exe_path):
-                if has_vscode_launch():
-                    update_vscode_launch()
-                log.info(f"exec: {exe_path}")
+        target = None if BUILD_TARGET == "all" else BUILD_TARGET
+        first = True
+        for _, exe_path in exec_targets(target, default_only=target is None):
+            if not os.path.isfile(exe_path):
+                continue
+            if first and has_vscode_launch():
+                update_vscode_launch(exe_path)
+            first = False
+            log.info(f"exec: {exe_path}")
         update_cpp_properties()
         update_clangd_config()
         return
@@ -1583,7 +1594,8 @@ def run():
         return
 
     if SHOULD_LIST_EXECS:
-        list_execs()
+        if not list_execs():
+            sys.exit(1)
         return
 
     print("Use -h for help.")

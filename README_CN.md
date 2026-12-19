@@ -326,6 +326,8 @@ host_arch = x64
 
 `output_dir_use_subdir` 默认 `true`，按构建类型创建子目录；设为 `false` 时直接使用 `output_dir`，忽略 `subdir_use_compiler`。`subdir_use_compiler` 默认 `false`，设为 `true` 时子目录包含编译器名称和版本。没有独立目录隔离时，切换编译器前应清理 CMake 缓存或使用另一 `output_dir`。
 
+当 `output_dir_use_subdir = false` 时，Debug 和 Release 共用构建目录。对于 Ninja、Unix Makefiles 和 NMake Makefiles 等单配置生成器，实际构建类型由最近一次成功的 `-g` 决定。单独执行 `-b Debug` 或 `-r Debug` 不会切换构建类型，仍可能构建或运行 Release 程序。从 Release 切换到 Debug 时，请依次执行 `-g Debug`、`-b Debug`、`-r Debug`。
+
 ### Conan profile
 
 使用 `[compiler] compiler` 指定工具链，例如 `gcc-9`；脚本从同目录或 PATH 配对 GCC/G++（Clang 同理），Conan profile 和 CMake 共用该配对。生成的 profile 名称取自配置，并检查两个驱动的主版本。
@@ -404,9 +406,17 @@ python cb.py --help
 # -V|--version 查询版本（不依赖项目 cb.conf）
 python cb.py --version
 
-# --list-execs 列出当前构建目录中的可执行文件（需要 cb.conf）
+# --list-execs 列出可执行目标名称和实际路径（需要 cb.conf）
 python cb.py --list-execs
 ```
+
+每次调用只能指定一个主要操作（`--conan-profile`、`--conan`、`-g`、`-b`、`-r`、`-c` 或 `--list-execs`）。重复指定同一操作也会报错。`-t` 仍可与一个主要操作组合使用。
+
+`-b` 省略目标时由 CMake 选择生成器的默认目标。显式目标按原名传递，例如 Ninja 的 `all` 和 Visual Studio 的 `ALL_BUILD`。Visual Studio 生成器暂不支持可执行目标查询、`-r` 和自动更新调试路径。
+
+`-b --target client` 和 `-r --target client` 都按 CMake 目标名匹配。即使 `OUTPUT_NAME` 把程序改名为 `server`，运行时仍使用 `-r --target client`。省略目标时，`-r` 按构建规则顺序选择默认构建范围内的首个可执行目标。`--list-execs` 也会列出可单独构建和运行的可选目标。
+
+两版脚本均支持 CMake 3.10，通过 Ninja 或 Makefiles 构建规则查询目标，无需修改 `CMakeLists.txt`。Bash 版查询目标无需 Python 或 jq。`-b` 列出默认构建范围内已生成的程序，指定目标时只显示该目标的输出。
 
 Bash 版本参数与 Python 版本保持一致：
 
@@ -423,7 +433,7 @@ bash cb.sh -r
 bash cb.sh -h
 bash cb.sh --version
 
-# --list-execs 列出当前构建目录中的可执行文件（需要 cb.conf）
+# --list-execs 列出可执行目标名称和实际路径（需要 cb.conf）
 bash cb.sh --list-execs
 ```
 

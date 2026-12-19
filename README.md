@@ -321,6 +321,8 @@ host_arch = x64
 
 `output_dir_use_subdir` defaults to `true`, creating a build-type subdirectory. When set to `false`, the build directory is exactly `output_dir`, regardless of `subdir_use_compiler`. `subdir_use_compiler` defaults to `false`; enabling it includes the compiler name and version in the subdirectory. When switching compilers without isolated directories, clear the CMake cache first or use a separate `output_dir`.
 
+With `output_dir_use_subdir = false`, Debug and Release share a build directory. For single-config generators such as Ninja, Unix Makefiles, and NMake Makefiles, the last successful `-g` determines the build type. Running `-b Debug` or `-r Debug` alone can still build or run the Release executable. To switch from Release to Debug, run `-g Debug`, then `-b Debug`, then `-r Debug`.
+
 ### Conan profiles
 
 Set `[compiler] compiler` to the toolchain driver, e.g. `gcc-9`. Conan profiles and CMake share the GCC/G++ pair located in the same directory or on PATH (likewise for Clang). The generated profile is named after the configured driver and checks both drivers' major versions.
@@ -375,6 +377,7 @@ python cb.py -b Debug --target all
 # -r|--run      Run the built executable
 python cb.py -r
 python cb.py -r Debug
+python cb.py -r --target client  # CMake target name, even if OUTPUT_NAME is server
 
 # -c|--clean    Clean build directory
 python cb.py -c
@@ -385,9 +388,17 @@ python cb.py -h
 # -V|--version  Show version without reading a project cb.conf
 python cb.py --version
 
-# --list-execs  List executables in the configured build directory (requires cb.conf)
+# --list-execs  List executable target names and paths (requires cb.conf)
 python cb.py --list-execs
 ```
+
+Use at most one action per invocation (`--conan-profile`, `--conan`, `-g`, `-b`, `-r`, `-c`, or `--list-execs`). Repeating an action also raises an error. You can combine `-t` with a single action.
+
+Use `-b` without a target to let CMake select the default for the generator. Explicit targets are passed through unchanged, including `all` for Ninja and `ALL_BUILD` for Visual Studio. Visual Studio builds do not support executable discovery, `-r`, or automatic launch path updates.
+
+Both `-b --target client` and `-r --target client` use the exact CMake target name. Without a name, `-r` selects the first executable in the default build, in generated rule order. `--list-execs` also lists optional targets you can build and run by name. The `-b` summary lists existing executables in the default build. Specify a target to show only its output.
+
+Both scripts support target lookup with CMake 3.10 using generated Ninja or Makefiles rules. No changes to `CMakeLists.txt` are needed. The Bash script requires neither Python nor jq for target lookup.
 
 Bash examples:
 
@@ -418,7 +429,7 @@ bash cb.sh -c
 bash cb.sh -h
 bash cb.sh --version
 
-# --list-execs  List executables in the configured build directory (requires cb.conf)
+# --list-execs  List executable target names and paths (requires cb.conf)
 bash cb.sh --list-execs
 ```
 

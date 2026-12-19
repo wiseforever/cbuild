@@ -47,8 +47,8 @@ CMAKE_TOOLCHAIN_FILE=""
 CMAKE_RUN_PATH_PREFIX=""
 declare -a CMAKE_COMPILER_ARGS=()
 declare -a CMAKE_DEFINE_ARGS=()
-BUILD_TARGET="all"
-EXEC_NAME=""
+BUILD_TARGET=""
+RUN_TARGET=""
 
 SHOULD_CONAN_BUILD="false"
 SHOULD_CONAN_PROFILE="false"
@@ -824,113 +824,152 @@ update_clangd_config() {
   fi
 }
 
-get_exec_path() {
-  local target_name="${1:-}"
-  local rule bin_dir exe_path
-
-  # 1) Ninja: 解析 build.ninja
+# Read generated rules in build order. Keep target names separate from
+# filenames: Ninja encodes punctuation in rule IDs and OUTPUT_NAME can differ.
+exec_targets() {
+  local rules mode name path
   if [[ -f "$BUILD_DIR/build.ninja" ]]; then
-    if [[ -n "$target_name" ]]; then
-      # 指定了 target_name，优先匹配
-      rule="$(grep -Em1 "^build.*:[[:space:]]+(C|CXX)_EXECUTABLE_LINKER__${target_name}[^a-zA-Z]" "$BUILD_DIR/build.ninja" 2>/dev/null || true)"
+    mode=ninja
+    rules=build.ninja
+    if [[ -f "$BUILD_DIR/CMakeFiles/impl-$BUILD_TYPE.ninja" ]]; then
+      rules="CMakeFiles/impl-$BUILD_TYPE.ninja"
+    fi
+  elif [[ -f "$BUILD_DIR/CMakeFiles/Makefile2" ]]; then
+    mode=make
+    rules=CMakeFiles/Makefile2
+  else
+    if [[ -f "$BUILD_DIR/CMakeCache.txt" ]]; then
+      log_warn "Executable lookup requires Ninja or Makefiles build rules."
     else
-      # 未指定，查找第一个可执行文件
-      rule="$(grep -Em1 "^build.*:[[:space:]]+(C|CXX)_EXECUTABLE_LINKER__" "$BUILD_DIR/build.ninja" 2>/dev/null || true)"
+      log_warn "Build directory is not configured. Run -g first."
     fi
-    if [[ -n "$rule" ]]; then
-      rule="${rule#build }"
-      exe_path="${rule%%: *}"
-      if [[ "$exe_path" == /* ]] || is_windows_abs_path "$exe_path"; then
-        normalize_path "$exe_path"
-      else
-        normalize_path "${BUILD_DIR}/${exe_path}"
-      fi
-      return
-    fi
-  fi
-
-  # 2) Unix Makefiles: 解析 link.txt
-  local link_file
-  for link_file in "$BUILD_DIR"/CMakeFiles/*/link.txt; do
-    if [[ -f "$link_file" ]]; then
-      # 使用 sed 替代 grep -P，更兼容
-      exe_path="$(sed -n 's/.*-o \([^ ]*\).*/\1/p' "$link_file" 2>/dev/null | head -n1 || true)"
-      if [[ -n "$exe_path" ]]; then
-        # 如果指定了 target_name，检查是否匹配
-        if [[ -n "$target_name" ]]; then
-          local exe_name
-          exe_name="$(basename "$exe_path")"
-          if [[ "$exe_name" == "$target_name" ]]; then
-            if [[ "$exe_path" == /* ]] || is_windows_abs_path "$exe_path"; then
-              normalize_path "$exe_path"
-            else
-              normalize_path "${BUILD_DIR}/${exe_path}"
-            fi
-            return
-          fi
-        else
-          # 未指定，返回第一个
-          if [[ "$exe_path" == /* ]] || is_windows_abs_path "$exe_path"; then
-            normalize_path "$exe_path"
-          else
-            normalize_path "${BUILD_DIR}/${exe_path}"
-          fi
-          return
-        fi
-      fi
-    fi
-  done
-
-  # 找不到可执行文件，返回空字符串
-  printf ''
-}
-
-list_execs() {
-  local exe_path exe_name
-  local -a execs=()
-
-  # 1) Ninja: 解析 build.ninja
-  if [[ -f "$BUILD_DIR/build.ninja" ]]; then
-    while IFS= read -r rule; do
-      if [[ "$rule" =~ ^build.*:[[:space:]]+(C|CXX)_EXECUTABLE_LINKER__ ]]; then
-        rule="${rule#build }"
-        exe_path="${rule%%: *}"
-        exe_name="$(basename "$exe_path")"
-        execs+=("$exe_name")
-      fi
-    done < <(grep -E "^build.*:[[:space:]]+(C|CXX)_EXECUTABLE_LINKER__" "$BUILD_DIR/build.ninja" 2>/dev/null || true)
-  fi
-
-  # 2) Unix Makefiles: 解析 link.txt
-  for link_file in "$BUILD_DIR"/CMakeFiles/*/link.txt; do
-    if [[ -f "$link_file" ]]; then
-      exe_path="$(sed -n 's/.*-o \([^ ]*\).*/\1/p' "$link_file" 2>/dev/null | head -n1 || true)"
-      if [[ -n "$exe_path" ]]; then
-        exe_name="$(basename "$exe_path")"
-        # 去重
-        local exists="false"
-        for e in "${execs[@]}"; do
-          if [[ "$e" == "$exe_name" ]]; then
-            exists="true"
-            break
-          fi
-        done
-        if [[ "$exists" == "false" ]]; then
-          execs+=("$exe_name")
-        fi
-      fi
-    fi
-  done
-
-  if (( ${#execs[@]} == 0 )); then
-    log_warn "No executables found in build directory"
     return 1
   fi
 
-  log_info "Available executables:"
-  for exe in "${execs[@]}"; do
-    printf '  - %s\n' "$exe"
-  done
+  while IFS=$'\t' read -r name path; do
+    path="${path//\\//}"
+    if [[ "$path" != /* ]] && ! is_windows_abs_path "$path"; then
+      path="$BUILD_DIR/$path"
+    fi
+    printf '%s\t%s\n' "$name" "$(normalize_path "$path")"
+  done < <(
+    cd "$BUILD_DIR" || exit 1
+    awk -v mode="$mode" -v target="${1:-}" -v default_only="${2:-0}" -v config="$BUILD_TYPE" '
+      function record(name, path, key) {
+        if (target != "" && ("@" name) != ("@" target)) return
+        names[++count] = name
+        paths[count] = path
+        keys[count] = key
+      }
+      # Protect Ninja escaped spaces before splitting the dependency list.
+      function ninja_edges(out, rule, outputs, inputs, n, m, i, j, key) {
+        gsub(/\$ /, "\t", out)
+        gsub(/\$ /, "\t", rule)
+        n = split(out, outputs, / +/)
+        m = split(rule, inputs, / +/)
+        for (j = 2; j <= m; j++) gsub(/\t/, "$ ", inputs[j])
+        for (i = 1; i <= n; i++) {
+          key = outputs[i]
+          if (key == "|") continue
+          gsub(/\t/, "$ ", key)
+          size[key] = 0
+          for (j = 2; j <= m; j++) {
+            if (inputs[j] !~ /^(\||\|\||\|@)$/) deps[key,++size[key]] = inputs[j]
+          }
+        }
+      }
+      function include_group(key, i) {
+        if (included[key]) return
+        included[key] = 1
+        for (i = 1; i <= size[key]; i++) include_group(deps[key,i])
+      }
+      function make_path(s) {
+        sub(/^[[:space:]]*"/, "", s); sub(/"$/, "", s)
+        gsub(/\\ /, " ", s); gsub(/\\#/, "#", s); gsub(/\$\$/, "$", s)
+        gsub(/\\/, "/", s)
+        return s
+      }
+      { sub(/\r$/, "") }
+      mode == "ninja" {
+        if (sub(/^# Link build statements for EXECUTABLE target /, "")) {
+          name = $0
+        } else if (sub(/^build +/, "")) {
+          pos = index($0, ": ")
+          if (!pos) next
+          out = substr($0, 1, pos - 1)
+          rule = substr($0, pos + 2)
+          if (default_only) ninja_edges(out, rule)
+          if (name != "" && rule ~ /^[[:alnum:]_]+_EXECUTABLE_LINKER/) {
+            match(out, /^(\$[ $:]|[^ ])+/)
+            key = substr(out, 1, RLENGTH)
+            path = key
+            gsub(/\$ /, " ", path); gsub(/\$:/, ":", path); gsub(/\$\$/, "$", path)
+            record(name, path, key)
+            name = ""
+          }
+        }
+        next
+      }
+      /all:/ {
+        pos = index($0, ":")
+        key = make_path(substr($0, 1, pos - 1))
+        if (key !~ /(^|\/)all$/) next
+        dep = substr($0, pos + 1)
+        sub(/^ +/, "", dep)
+        if (!(key in size)) size[key] = 0
+        if (dep != "") deps[key,++size[key]] = make_path(dep)
+        if (key !~ /\.dir\/all$/ || seen[key]++) next
+        dir = substr(key, 1, length(key) - 4)
+        name = dir
+        sub(/^.*\//, "", name); sub(/\.dir$/, "", name)
+        file = dir "/build.make"
+        executable = 0
+        while ((getline line < file) > 0) {
+          if (line ~ /Linking [[:alnum:]_]+ executable | -E vs_link_exe /) executable = 1
+          if (sub(/^.*\.dir[\\\/]build:[[:space:]]+/, "", line)) {
+            sub(/\r$/, "", line)
+            # CMAKE_RULE_MESSAGES=OFF omits the Linking message.
+            if (!executable) {
+              link = dir "/link.txt"
+              if ((getline command < link) > 0)
+                executable = command ~ / -o / && command !~ /(^|[[:space:]])-(shared|dynamiclib|bundle)([[:space:]]|$)/
+              close(link)
+            }
+            if (executable) record(name, make_path(line), key)
+            break
+          }
+        }
+        close(file)
+      }
+      END {
+        root = ("all" in size) ? "all" : "all$:" config
+        if (default_only) include_group(root)
+        for (i = 1; i <= count; i++)
+          if (!default_only || included[keys[i]]) print names[i] "\t" paths[i]
+      }
+    ' "$rules"
+  )
+}
+
+get_exec_path() {
+  local rows name path default_only=0
+  if [[ -z "${1:-}" ]]; then default_only=1; fi
+  rows="$(exec_targets "${1:-}" "$default_only")" || return 1
+  IFS=$'\t' read -r name path <<< "$rows"
+  printf '%s' "$path"
+}
+
+list_execs() {
+  local rows name path
+  rows="$(exec_targets)" || return 1
+  if [[ -z "$rows" ]]; then
+    log_warn "No executable targets found"
+    return 1
+  fi
+  log_info "Available executable targets:"
+  while IFS=$'\t' read -r name path; do
+    printf '  - %s -> %s\n' "$name" "$(display_path "$path")"
+  done <<< "$rows"
 }
 
 update_vscode_launch() {
@@ -940,8 +979,8 @@ update_vscode_launch() {
 
   prepare_build_dir false
 
-  local exe_path
-  exe_path="$(get_exec_path "$EXEC_NAME")"
+  local exe_path="${1:-}"
+  if [[ -z "$exe_path" ]]; then exe_path="$(get_exec_path)" || return 0; fi
 
   if [[ -z "$exe_path" ]]; then
     log_warn "Cannot find executable path, skipping launch.json update"
@@ -960,7 +999,8 @@ update_vscode_launch() {
   fi
 
 #   cp -f "$launch_json" "${launch_json}.bak"
-  escaped="${program_path//\//\\/}"
+  escaped="${program_path//&/\\&}"
+  escaped="${escaped//\//\\/}"
   sed -E "s/(\"program\"[[:space:]]*:[[:space:]]*\")[^\"]*(\")/\1${escaped}\2/g" \
     "$launch_json" > "${launch_json}.tmp"
   mv "${launch_json}.tmp" "$launch_json"
@@ -983,17 +1023,30 @@ Options:
   -g | --generate [<type>]       运行 CMake 配置 / Run CMake configure only
   -D<name>=<value>               传递 CMake 定义（仅与 -g/--generate 一起使用）
   -D <name>=<value>              Pass a CMake definition (only with -g/--generate)
-  -b | --build [<type>] [--target <target>] [target]  构建项目 / Build the project
-  -r | --run [<type>] [exe_name] 运行程序 / Run the application
+  -b | --build [<type>] [--target <target>]  构建项目 / Build the project
+  -r | --run [<type>] [--target <target>]    按 CMake 目标运行 / Run executable target
   -c | --clean [<type>]          清理构建目录 / Clean build directory
-  --list-execs                   列出所有可执行文件 / List all executables
+  --list-execs                   列出可执行目标及路径 / List executable targets and paths
   -V | --version                 显示版本 / Show version
 EOF
 }
 
 parse_args() {
   local args=("$@")
-  local i=0 arg next type_changed="false" had_action="false"
+  local i=0 arg next type_changed="false" action=""
+
+  # Check before -t can write configuration or editor files.
+  for arg in "$@"; do
+    case "$arg" in
+    --conan-profile|--conan-profle|--conan|-g|--generate|-b|--build|-r|--run|-c|--clean|--list-execs)
+      if [[ -n "$action" ]]; then
+        log_err "Only one action is allowed: $action and $arg"
+        exit 1
+      fi
+      action="$arg"
+      ;;
+    esac
+  done
 
   while (( i < ${#args[@]} )); do
     arg="${args[i]}"
@@ -1042,11 +1095,9 @@ parse_args() {
       ;;
     --conan-profile|--conan-profle)
       SHOULD_CONAN_PROFILE="true"
-      had_action="true"
       ;;
     --conan)
       SHOULD_CONAN_BUILD="true"
-      had_action="true"
       if (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
         type="${args[i+1]^}"
         if is_build_type "$type"; then
@@ -1057,7 +1108,6 @@ parse_args() {
       ;;
     -g|--generate)
       SHOULD_CONFIGURE="true"
-      had_action="true"
       if (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
         type="${args[i+1]^}"
         if is_build_type "$type"; then
@@ -1077,46 +1127,41 @@ parse_args() {
     -D?*)
       CMAKE_DEFINE_ARGS+=("$arg")
       ;;
-    -b|--build)
-      SHOULD_BUILD="true"
-      had_action="true"
-      if (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
-        type="${args[i+1]^}"
-        if is_build_type "$type"; then
-          BUILD_TYPE="$type"
-          i=$((i + 1))
-        fi
+    -b|--build|-r|--run)
+      if [[ "$arg" == -b || "$arg" == --build ]]; then
+        SHOULD_BUILD="true"
+      else
+        SHOULD_RUN="true"
       fi
-      if (( i + 2 < ${#args[@]} )) && [[ "${args[i+1]}" == "--target" ]]; then
-        BUILD_TARGET="${args[i+2]}"
+      next="${args[i+1]:-}"
+      next="${next,,}"
+      if is_build_type "${next^}"; then
+        BUILD_TYPE="${next^}"
+        i=$((i + 1))
+      fi
+      if [[ "${args[i+1]:-}" == "--target" ]]; then
+        next="${args[i+2]:-}"
+        if [[ -z "${next//[[:space:]]/}" || "$next" == -* ]]; then
+          log_err "--target requires a CMake target name"
+          exit 1
+        fi
+        if [[ "$arg" == -b || "$arg" == --build ]]; then
+          BUILD_TARGET="$next"
+        else
+          RUN_TARGET="$next"
+        fi
         i=$((i + 2))
-      elif (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
-        BUILD_TARGET="${args[i+1]}"
-        i=$((i + 1))
-      fi
-      ;;
-    -r|--run)
-      SHOULD_RUN="true"
-      had_action="true"
-      if (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
-        type="${args[i+1]^}"
-        if is_build_type "$type"; then
-          BUILD_TYPE="$type"
-          i=$((i + 1))
-        fi
       fi
       if (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
-        EXEC_NAME="${args[i+1]}"
-        i=$((i + 1))
+        log_err "$arg: use --target <name> to specify a target"
+        exit 1
       fi
       ;;
     --list-execs)
       SHOULD_LIST_EXECS="true"
-      had_action="true"
       ;;
     -c|--clean)
       SHOULD_CLEAN="true"
-      had_action="true"
       if (( i + 1 < ${#args[@]} )) && [[ "${args[i+1]}" != -* ]]; then
         type="${args[i+1]^}"
         if is_build_type "$type"; then
@@ -1138,7 +1183,7 @@ parse_args() {
     exit 1
   fi
 
-  if [[ "$type_changed" == "true" && "$had_action" == "false" ]]; then
+  if [[ "$type_changed" == "true" && -z "$action" ]]; then
     EXIT_AFTER_TYPE_CHANGE="true"
   fi
 }
@@ -1658,24 +1703,19 @@ run_cmake_build() {
   cmake_major="${cmake_ver%.*}"
   cmake_minor="${cmake_ver#*.}"
 
-  if msvc_enabled; then
-    local build_cmd build_dir
-    build_dir="$(msvc_path "$BUILD_DIR")"
-    build_cmd="cmake --build \"${build_dir}\" --target ${BUILD_TARGET}"
-    if (( cmake_major > 3 || (cmake_major == 3 && cmake_minor >= 12) )); then
-      build_cmd+=" -j${PARALLEL_JOBS}"
-    else
-      build_cmd+=" -- -j${PARALLEL_JOBS}"
+  local build_dir="$BUILD_DIR"
+  if msvc_enabled; then build_dir="$(msvc_path "$BUILD_DIR")"; fi
+  local cmd=(cmake --build "$build_dir" --config "$BUILD_TYPE")
+  if [[ -n "$BUILD_TARGET" ]]; then cmd+=(--target "$BUILD_TARGET"); fi
+  if [[ "$GENERATOR" != "NMake Makefiles" ]]; then
+    if (( cmake_major < 3 || (cmake_major == 3 && cmake_minor < 12) )); then
+      cmd+=("--")
     fi
-    run_with_msvc_env "$build_cmd"
-    return 0
-  fi
-
-  local cmd=(cmake --build "$BUILD_DIR" --target "$BUILD_TARGET")
-  if (( cmake_major > 3 || (cmake_major == 3 && cmake_minor >= 12) )); then
     cmd+=("-j$PARALLEL_JOBS")
-  else
-    cmd+=("--" "-j$PARALLEL_JOBS")
+  fi
+  if msvc_enabled; then
+    run_with_msvc_env "$(cmd_array_to_cmdline "${cmd[@]}")"
+    return 0
   fi
   log_info "$(cmd_array_to_cmdline "${cmd[@]}")"
   if [[ -n "$CMAKE_RUN_PATH_PREFIX" ]]; then
@@ -1687,17 +1727,11 @@ run_cmake_build() {
 
 run_application() {
   local exe_path
-  exe_path="$(get_exec_path "$EXEC_NAME")"
-
+  exe_path="$(get_exec_path "$RUN_TARGET")" || exit 1
   if [[ -z "$exe_path" ]]; then
-    log_err "Cannot find executable path from build files. Please run 'cb.sh -g' to configure and 'cb.sh -b' to build first."
+    log_err "Executable target not found: ${RUN_TARGET:-<default>}. Use --list-execs."
     exit 1
   fi
-
-  if [[ "$OS_TYPE" == "windows" && "$exe_path" != *.exe ]]; then
-    exe_path="${exe_path}.exe"
-  fi
-
   if [[ ! -f "$exe_path" ]]; then
     log_err "The executable file: $(display_path "$exe_path") cannot be found."
     exit 1
@@ -1785,10 +1819,6 @@ main() {
   fi
 
   if [[ "$SHOULD_CONAN_PROFILE" == "true" ]]; then
-    if [[ "$SHOULD_CONAN_BUILD" == "true" || "$SHOULD_CONFIGURE" == "true" || "$SHOULD_BUILD" == "true" || "$SHOULD_RUN" == "true" || "$SHOULD_CLEAN" == "true" || "$SHOULD_LIST_EXECS" == "true" ]]; then
-      log_err "--conan-profile must be used without other actions"
-      exit 1
-    fi
     generate_conan_profile
     exit 0
   fi
@@ -1826,22 +1856,16 @@ main() {
     fi
     run_cmake_build
 
-    local exe_path
-    exe_path="$(get_exec_path "$EXEC_NAME")"
-
-    # Library/custom targets need not produce an executable. Only -r
-    # requires one; optional editor updates must not invalidate a build.
-    if [[ -n "$exe_path" ]]; then
-      if [[ "$OS_TYPE" == "windows" && "$exe_path" != *.exe ]]; then
-        exe_path="${exe_path}.exe"
+    local exe_path name target="$BUILD_TARGET" first=true default_only=0
+    if [[ -z "$target" || "$target" == all ]]; then target=""; default_only=1; fi
+    while IFS=$'\t' read -r name exe_path; do
+      [[ -f "$exe_path" ]] || continue
+      if [[ "$first" == true ]] && has_vscode_launch; then
+        update_vscode_launch "$exe_path"
       fi
-      if [[ -f "$exe_path" ]]; then
-        if has_vscode_launch; then
-          update_vscode_launch
-        fi
-        log_info "exec: $(display_path "$exe_path")"
-      fi
-    fi
+      first=false
+      log_info "exec: $(display_path "$exe_path")"
+    done < <(exec_targets "$target" "$default_only")
     update_cpp_properties
     update_clangd_config
     exit 0
