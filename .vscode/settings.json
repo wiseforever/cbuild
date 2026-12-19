@@ -1,4 +1,7 @@
 {
+    "workbench.colorTheme": "Light Modern",
+    "workbench.activityBar.location": "top",
+    "security.workspace.trust.untrustedFiles": "open",
     "files.exclude": {
         "**/.git": true,
         "**/.svn": true,
@@ -7,101 +10,9 @@
         "**/.DS_Store": true,
         "**/Thumbs.db": true
     },
-    "git.enabled": false,
-    "git.autorefresh": false,
-    "git.autofetch": false,
-    "git.autoRepositoryDetection": false,
     "files.autoGuessEncoding": false,
     "files.encoding": "utf8",
     "files.eol": "\n",
-    "editor.renderWhitespace": "all",
-    "editor.tabSize": 4,
-    /* 是否自动检测文件的缩进规则 */
-    "editor.detectIndentation": false,
-    /* tab 是否替换为空格 需要检测 editor.detectIndentation */
-    "editor.insertSpaces": true,
-    "editor.mouseWheelZoom": true,
-    // "editor.fontFamily": "Cascadia Code, 'Microsoft YaHei Mono', monospace, Maple Mono NF CN, 'Courier New'",
-    "editor.fontFamily":"Maple Mono NF, Cascadia Code, Jetbrains Mono, Menlo, Consolas, monospa",
-    "terminal.integrated.fontFamily": "Cascadia Code",
-    "terminal.integrated.detectLocale": "off",
-    "terminal.integrated.fontSize": 14,
-    "terminal.integrated.fontWeight": "normal",
-    "terminal.integrated.shellIntegration.enabled": false,
-    /* Windows 上的默认终端配置文件。 */
-    "terminal.integrated.profiles.windows": {
-        "MSYS2(msys)": {
-            "path": "C:/msys64/usr/bin/bash.exe",
-            "args": [
-                "-i"
-            ]
-        },
-        "Git Bash": {
-            "source": "Git Bash",
-            "icon": "terminal-bash",
-            "args": [
-                "--login",
-                "-i"
-            ],
-            "env": {
-                "LANG": "zh_CN.UTF-8",
-                "LC_ALL": "zh_CN.UTF-8",
-                "LESSCHARSET": "utf-8"
-            }
-        },
-        "PowerShell": {
-            "path": [
-                "${env:windir}/Sysnative/WindowsPowerShell/v1.0/powershell.exe",
-                "${env:windir}/System32/WindowsPowerShell/v1.0/powershell.exe"
-            ],
-            "args": [],
-            "icon": "terminal-powershell"
-        },
-        "Command Prompt": {
-            "path": [
-                "${env:windir}/Sysnative/cmd.exe",
-                "${env:windir}/System32/cmd.exe"
-            ],
-            "args": [],
-            "icon": "terminal-cmd"
-        }
-    },
-    "terminal.integrated.env.windows": {
-        "LANG": "zh_CN.UTF-8",
-        "LC_ALL": "zh_CN.UTF-8"
-    },
-    // "terminal.integrated.defaultProfile.windows":"",
-    /* C/C++ 扩展的配置 */
-    "C_Cpp.intelliSenseEngine": "default",
-    "C_Cpp.autoAddFileAssociations": false,
-    /* clangd的配置 */
-    "clangd.path": "clangd",
-    "clangd.enable": true,
-    "clangd.enableCodeCompletion": true,
-    "clangd.arguments": [
-        // 已迁移到 .clangd；不要同时启用，以免启动参数覆盖项目配置。
-        // "--compile-commands-dir=${workspaceFolder}/build/Release", // CompileFlags.CompilationDatabase，由 cbuild 更新
-        // "--header-insertion=never", // Completion.HeaderInsertion: Never，需支持此配置项的新版 clangd
-        // "--all-scopes-completion=false", // Completion.AllScopes: false
-        "--query-driver=/usr/bin/gcc,/usr/bin/g++,/usr/bin/gcc-*,/usr/bin/g++-*",
-        "--clang-tidy"
-    ],
-    "editor.inlayHints.enabled": "offUnlessPressed",
-    // "editor.formatOnSave": true,
-    // 指定 clang-format 可执行文件
-    "clang-format.executable": "clang-format",
-    // 让 clang-format 自动查找最近的 .clang-format 文件
-    "clang-format.style": "file",
-    // 如果没有找到 .clang-format，则使用备用托底
-    // "clang-format.fallbackStyle": "Google",
-    "clang-format.fallbackStyle": "microsoft",
-    // 指定 VS Code 对 C/C++ 默认使用 clang-format
-    "[cpp]": {
-        "editor.defaultFormatter": "xaver.clang-format"
-    },
-    "[c]": {
-        "editor.defaultFormatter": "xaver.clang-format"
-    },
     "files.associations": {
         "*.json": "jsonc",
         "*.c": "c",
@@ -111,4 +22,85 @@
         "*.cc": "cpp",
         "*.hh": "cpp"
     },
+    "editor.inlayHints.enabled": "offUnlessPressed",
+    "editor.renderWhitespace": "all",
+    "editor.tabSize": 4,
+    /* 是否自动检测文件的缩进规则 */
+    "editor.detectIndentation": false,
+    /* tab 是否替换为空格 需要检测 editor.detectIndentation */
+    "editor.insertSpaces": true,
+    "editor.mouseWheelZoom": true,
+    "editor.unicodeHighlight.nonBasicASCII": false,
+    "editor.unicodeHighlight.invisibleCharacters": true,
+    "editor.fontLigatures": false,
+    "editor.fontSize": 14,
+    "editor.fontFamily": "Hack, Maple Mono NF, Cascadia Code, Jetbrains Mono, Menlo, Consolas, monospace",
+    "terminal.integrated.fontFamily": "Hack, Maple Mono NF, Cascadia Code, Jetbrains Mono, Menlo, Consolas, monospace",
+    "terminal.integrated.fontSize": 14,
+    "terminal.integrated.fontWeight": "normal",
+    "terminal.integrated.detectLocale": "off",
+    "terminal.integrated.shellIntegration.enabled": true,
+    "terminal.integrated.defaultProfile.windows": "Git Bash",
+    "terminal.integrated.defaultProfile.linux": "bash",
+    "terminal.integrated.mouseWheelScrollSensitivity": 3,
+    "git.enabled": false,
+    "git.autorefresh": false,
+    "git.autofetch": false,
+    "git.autoRepositoryDetection": false,
+    /* C/C++ 扩展的配置 */
+    "C_Cpp.intelliSenseEngine": "default",
+    "C_Cpp.autoAddFileAssociations": false,
+    /* clangd的配置 */
+    "clangd.onConfigChanged": "restart",
+    "clangd.enable": true,
+    "clangd.enableCodeCompletion": true,
+    "clangd.arguments": [
+        // 已迁移到 .clangd；不要同时启用，以免启动参数覆盖项目配置。
+        // "--compile-commands-dir=${workspaceFolder}/build", // CompileFlags.CompilationDatabase，由 cbuild 更新
+        // "--header-insertion=never", // Completion.HeaderInsertion: Never，需支持此配置项的新版 clangd
+        // "--all-scopes-completion=false", // Completion.AllScopes: false
+        // 许执行的编译器白名单，实际查询哪个编译器，仍由 compile_commands.json 中的编译命令决定
+        // 常用于解决：
+        // - 项目能编译，但 clangd 提示找不到 <iostream> 等标准头文件。
+        // - 使用自定义 GCC、MinGW 或交叉编译工具链。
+        "--query-driver=/usr/bin/gcc,/usr/bin/g++,/usr/bin/gcc-*,/usr/bin/g++-*",
+        "--clang-tidy"
+    ],
+    "workbench.secondarySideBar.defaultVisibility": "hidden",
+    "qt-qml.doNotAskForQmllsDownload": true,
+    // "chat.extensionUnification.enabled": false,
+    // "chat.disableAIFeatures": true,
+    "chat.extensionUnification.enabled": true,
+    "chat.disableAIFeatures": false,
+    "chat.permissions.default": "autoApprove",
+    "chat.viewSessions.orientation": "stacked",
+    "idf.hasWalkthroughBeenShown": true,
+    "diffEditor.ignoreTrimWhitespace": false,
+    "meoEnhanced.language": "auto",
+    "meoEnhanced.appearance.boldHeadings": true,
+    "meoEnhanced.contentMaxWidth.visible": false,
+    "meoEnhanced.editing.preferences": {
+        "input": {
+            "selectionToolbar": true,
+            "wrapSelection": true,
+            "pairMode": "smart",
+            "skipMode": "smart",
+            "deleteMode": "smart",
+            "lists": true,
+            "convertTables": true,
+            "pasteUrl": true,
+            "pasteHtml": false,
+            "documentSuggestions": true,
+            "slash": true,
+            "slashPreferAbove": true,
+            "emoji": false
+        },
+        "shortcuts": {}
+    },
+    "[markdown]": {
+        "diffEditor.ignoreTrimWhitespace": false
+    },
+    "editor.lineNumbers": "on",
+    "meoEnhanced.outline.position": "left",
+    "editor.hover.showLongLineWarning": false
 }
