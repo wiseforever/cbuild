@@ -139,12 +139,44 @@ while (($# > 0)); do
     esac
 done
 
+# Inspect simple PATH assignments without executing the user's startup file.
+rc_has_path() {
+    local file="$1" dir="$2" home_dir="$3" line part value raw
+    # One assignment word, optionally followed by a comment or statement separator.
+    local word="(\"[^\"]*\"|'[^']*'|[^:[:space:]\"';&|<>]*)"
+    local assignment="^[[:space:]]*(export[[:space:]]+)?PATH\\+?=(${word}(:${word})*)[[:space:]]*($|;|[[:space:]]#)"
+    local -a parts
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ $assignment ]] || continue
+        line="${BASH_REMATCH[2]}"
+        # Preserve quoting until we know whether ~ and $HOME can expand.
+        while [[ -n "$line" && "$line" =~ ^$word(:|$) ]]; do
+            raw="${BASH_REMATCH[1]}"
+            line="${line:${#BASH_REMATCH[0]}}"
+            case "$raw" in
+                \"*|\'*) value="${raw:1:${#raw}-2}" ;;
+                "~/"*) value="$home_dir/${raw#*/}" ;;
+                *) value="$raw" ;;
+            esac
+            IFS=: read -r -a parts <<< "$value"
+            for part in "${parts[@]}"; do
+                if [[ "$raw" != \'* ]]; then
+                    case "$part" in
+                        '$HOME/'*|'${HOME}/'*) part="$home_dir/${part#*/}" ;;
+                    esac
+                fi
+                if [[ "${part%/}" == "$dir" ]]; then return 0; fi
+            done
+        done
+    done < "$file"
+    return 1
+}
+
 update_shell_rc() {
     local dir="$1" rc_file legacy entry tmp_rc home_dir
     case "${SHELL:-}" in
-        */bash) rc_file="$HOME/.bashrc" ;;
-        */zsh) rc_file="$HOME/.zshrc" ;;
-        *) return 0 ;;
+        zsh|*/zsh|zsh.exe|*/zsh.exe) rc_file="$HOME/.zshrc" ;;
+        *) rc_file="$HOME/.bashrc" ;;
     esac
     home_dir="$(cd "$HOME" && pwd -P)"
     printf -v legacy 'export PATH=%q:"$PATH"' "$dir"
@@ -180,14 +212,12 @@ update_shell_rc() {
         return 0
     fi
     [[ "$mode" != uninstall ]] || return 0
-    case ":${PATH}:" in *":${dir}:"*) return 0 ;; esac
-    if [[ -f "$rc_file" ]]; then
-        if grep -qF "$dir" "$rc_file"; then return 0; fi
-        if [[ "$entry" != "$legacy" ]] && grep -qF -e '$HOME/.cbuild' -e '${HOME}/.cbuild' "$rc_file"; then
-            return 0
-        fi
+    # The current shell can retain a stale PATH after uninstall.
+    if [[ -f "$rc_file" ]] && rc_has_path "$rc_file" "$dir" "$home_dir"; then return 0; fi
+    if [[ -s "$rc_file" && -n "$(tail -c 1 "$rc_file")" ]]; then
+        printf '\n' >> "$rc_file"
     fi
-    printf '\n# Added by cbuild install\n%s\n' "$entry" >> "$rc_file"
+    printf '# Added by cbuild install\n%s\n' "$entry" >> "$rc_file"
     printf 'Added %s to %s; restart your terminal to use it.\n' "$dir" "$rc_file"
 }
 

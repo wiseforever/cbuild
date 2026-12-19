@@ -5,7 +5,7 @@
 ## 关键决策
 
 - 默认全局安装 Bash，保留 `--simple` 项目级安装及 `--python` 变体切换；中英文安装说明按 GitHub/Gitee 下载源分组。
-- 当前 PATH 或 shell rc 已包含安装目录时，不重复添加 PATH 条目。
+- 全局安装根据 shell 启动文件中的 PATH 配置去重，忽略当前进程残留的 PATH。Zsh 使用 `.zshrc`，其他情况默认使用 `.bashrc`。
 - 全局更新先暂存必需下载，准备成功后才替换并删除另一变体；成功发布后清理旧卸载入口，手动回退配置不覆盖。
 - 全局更新器名为 `cb_install.sh`，通过 `--uninstall` 卸载；`.install.cfg` 作为全局安装标记，并保留版本、变体及来源。
 - `--vscode [目录]` 安装四个 VS Code 模板；`--config [目录]`（别名 `--conf`）仅安装 `cb.conf`，默认目标为当前目录。

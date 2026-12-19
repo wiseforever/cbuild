@@ -121,7 +121,7 @@ cd my-project
 ~/.cbuild/cb.sh -r    # run
 ```
 
-The installer changes your shell rc file only when the install directory is absent from both the current `PATH` and its configured PATH entries. Then add `~/.cbuild` to your `PATH` and run `cb.sh` from any project directory.
+Global installation checks the `PATH` entries in `~/.bashrc` (or `~/.zshrc` when `SHELL` points to Zsh) and adds the installation directory if missing. Reinstalling restores the entry even if the current terminal still has the directory in its `PATH` after uninstalling. Open a new terminal to run `cb.sh` from any project directory.
 
 The globally installed updater is named `cb_install.sh`; for example, run `~/.cbuild/cb_install.sh --python` to update the global installation and switch to the Python variant.
 

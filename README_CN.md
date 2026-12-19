@@ -123,7 +123,7 @@ cd my-project
 ~/.cbuild/cb.sh -r    # 运行
 ```
 
-安装脚本仅在安装目录不在当前 `PATH`，且 shell rc 文件没有对应 PATH 配置时才会写入 shell rc 文件。之后也可将 `~/.cbuild` 加入 `PATH` 后直接用 `cb.sh` 执行。
+全局安装时，脚本会检查 `~/.bashrc`（`SHELL` 指向 Zsh 时检查 `~/.zshrc`）中的 `PATH` 配置，缺少安装目录时自动补写。即使当前终端的 `PATH` 仍保留卸载前的目录，重新安装也会恢复该配置。重新打开终端后即可直接运行 `cb.sh`。
 
 全局安装目录中的更新脚本名为 `cb_install.sh`；例如执行 `~/.cbuild/cb_install.sh --python` 可更新全局安装并切换到 Python 版本。
 
