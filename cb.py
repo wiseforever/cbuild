@@ -103,9 +103,11 @@ SUBDIR_USE_COMPILER = CONFIG.getboolean("build", "subdir_use_compiler", fallback
 
 if any(CONFIG.has_option("compiler", key) for key in ("c_compiler", "cpp_compiler")) and not any(
         arg in ("-h", "--help") for arg in sys.argv[1:]):
-    log.error("Unsupported [compiler] options: c_compiler/cpp_compiler; configure compiler = gcc, gcc-9, clang or a toolchain driver path")
+    log.error("Unsupported [compiler] options: c_compiler/cpp_compiler; configure compiler = gcc, clang, zig or a toolchain driver path")
     sys.exit(1)
 CONFIG_COMPILER = (CONFIG.get("compiler", "compiler", fallback="") or "").strip()
+TARGET_TRIPLE = (CONFIG.get("compiler", "target_triple", fallback="") or "").strip()
+ZIG_DRIVER = re.compile(r"zig(?:-\d+(?:\.\d+)*)?(?:\.exe)?")
 # Internal C/C++ paths are derived from the single toolchain entry.
 CONFIG_C_COMPILER = ""
 CONFIG_CXX_COMPILER = ""
@@ -152,24 +154,30 @@ def resolve_compiler_and_bin_dir(compiler_value):
 
     value = os.path.expandvars(os.path.expanduser(value))
     has_path_sep = os.sep in value or (os.path.altsep and os.path.altsep in value)
-    if os.path.isabs(value) or has_path_sep:
-        abs_path = os.path.abspath(value)
-        return abs_path, os.path.dirname(abs_path) or None
+    resolved = os.path.abspath(value) if os.path.isabs(value) or has_path_sep else shutil.which(value)
+    if not resolved:
+        return value, None
 
-    resolved = shutil.which(value)
-    if resolved:
-        return resolved, os.path.dirname(resolved) or None
-
-    return value, None
+    # shutil.which may return an uppercase .EXE extension from PATHEXT.
+    if OS_TYPE == "windows":
+        if resolved.lower().endswith(".exe"):
+            resolved = resolved[:-4] + ".exe"
+        elif os.path.isfile(resolved + ".exe"):
+            resolved += ".exe"
+    return resolved, os.path.dirname(resolved) or None
 
 def configure_compiler_pair():
     global CONFIG_C_COMPILER, CONFIG_CXX_COMPILER
     if not CONFIG_COMPILER or (MSVC_ENABLE and MSVC_ENV_SCRIPT):
         return
     resolved, directory = resolve_compiler_and_bin_dir(CONFIG_COMPILER)
-    match = re.fullmatch(r"(.*-)?(gcc|g\+\+|clang|clang\+\+)(-\d+(?:\.\d+)*)?(\.exe)?", os.path.basename(resolved))
+    base = os.path.basename(resolved)
+    if ZIG_DRIVER.fullmatch(base):
+        CONFIG_C_COMPILER = CONFIG_CXX_COMPILER = resolved
+        return
+    match = re.fullmatch(r"(.*-)?(gcc|g\+\+|clang|clang\+\+)(-\d+(?:\.\d+)*)?(\.exe)?", base)
     if not match:
-        raise RuntimeError(f"Unsupported [compiler] compiler: {CONFIG_COMPILER}; use a GCC or Clang driver")
+        raise RuntimeError(f"Unsupported [compiler] compiler: {CONFIG_COMPILER}; use a GCC, Clang or Zig driver")
     prefix, family, version, extension = match.groups()
     families = ("gcc", "g++") if family in ("gcc", "g++") else ("clang", "clang++")
     drivers = []
@@ -205,7 +213,7 @@ def prepare_cmake_compiler_env():
         resolved_c, c_bin_dir = resolve_compiler_and_bin_dir(CONFIG_C_COMPILER)
         if resolved_c:
             C_COMPILER_EXEC = resolved_c
-            compiler_flags.append(f"-DCMAKE_C_COMPILER={resolved_c}")
+            compiler_flags.append("-DCMAKE_C_COMPILER=" + resolved_c.replace(os.sep, "/"))
         if c_bin_dir:
             bin_dirs.append(c_bin_dir)
 
@@ -213,7 +221,7 @@ def prepare_cmake_compiler_env():
         resolved_cxx, cxx_bin_dir = resolve_compiler_and_bin_dir(CONFIG_CXX_COMPILER)
         if resolved_cxx:
             CXX_COMPILER_EXEC = resolved_cxx
-            compiler_flags.append(f"-DCMAKE_CXX_COMPILER={resolved_cxx}")
+            compiler_flags.append("-DCMAKE_CXX_COMPILER=" + resolved_cxx.replace(os.sep, "/"))
         if cxx_bin_dir:
             bin_dirs.append(cxx_bin_dir)
 
@@ -244,6 +252,8 @@ def get_compiler_type(compiler):
     if compiler is None:
         return "unknown"
     base = os.path.basename(compiler).lower()
+    if ZIG_DRIVER.fullmatch(base):
+        return "zig"
     match = re.fullmatch(r"(?:.*-)?(gcc|g\+\+|clang|clang\+\+)(?:-\d+(?:\.\d+)*)?(?:\.exe)?", base)
     if match:
         return match.group(1)
@@ -251,14 +261,37 @@ def get_compiler_type(compiler):
         return "msvc"
     return "unknown"
 
+def validate_target_triple():
+    if not TARGET_TRIPLE:
+        return
+    if not CONFIG_COMPILER or COMPILER_TYPE not in ("clang++", "zig"):
+        raise RuntimeError("[compiler] target_triple requires Clang or Zig with MSVC disabled")
+    if not re.fullmatch(r"[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_][a-zA-Z0-9_.+]*)+", TARGET_TRIPLE):
+        raise RuntimeError(f"Invalid [compiler] target_triple: {TARGET_TRIPLE}")
+
+def cmake_target_system(triple):
+    # Match the OS component with or without a vendor, e.g. aarch64-unknown-linux-gnu.
+    parts = triple.split("-")[1:]
+    for pattern, system in (
+        (r"android.*", "Android"), (r"linux(?:\..*)?", "Linux"),
+        (r"windows(?:\..*)?|mingw32|win32", "Windows"), (r"darwin.*|macos.*", "Darwin"),
+        (r"freebsd.*", "FreeBSD"), (r"freestanding|none|eabi.*", "Generic"),
+    ):
+        if any(re.fullmatch(pattern, part) for part in parts):
+            return system
+    if not CBUILD_CUSTOM_TOOLCHAIN_FILE:
+        raise RuntimeError(f"Unknown target system for {triple}; set CMAKE_SYSTEM_NAME in [toolchain] custom_file")
+    return None
+
 if not any(arg in ("-h", "--help") for arg in sys.argv[1:]):
     try:
         configure_compiler_pair()
+        prepare_cmake_compiler_env()
+        COMPILER_TYPE = get_compiler_type(CXX_COMPILER_EXEC or C_COMPILER_EXEC)
+        validate_target_triple()
     except RuntimeError as error:
         log.error(str(error))
         sys.exit(1)
-prepare_cmake_compiler_env()
-COMPILER_TYPE = get_compiler_type(CXX_COMPILER_EXEC or C_COMPILER_EXEC)
 
 def rm_rf(path):
     """跨平台删除文件或目录，等价 rm -rf"""
@@ -726,12 +759,13 @@ def detect_compiler_version(compiler_type, c_compiler_exec, cxx_compiler_exec,
                             msvc_env_script=None, host_arch="x64"):
     if compiler_type == "msvc":
         return f"MSVC-{host_arch}"
-    if compiler_type not in ("gcc", "g++", "clang", "clang++"):
+    if compiler_type not in ("gcc", "g++", "clang", "clang++", "zig"):
         return ""
 
     compiler_exec = c_compiler_exec if compiler_type in ("gcc", "clang") else cxx_compiler_exec
     try:
-        result = subprocess.run([compiler_exec, "--version"], env=CMAKE_RUN_ENV,
+        option = "version" if compiler_type == "zig" else "--version"
+        result = subprocess.run([compiler_exec, option], env=CMAKE_RUN_ENV,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=True)
         if not result.stdout.strip():
             log.warning(f"Cannot query compiler: {compiler_exec}")
@@ -751,7 +785,7 @@ def detect_compiler_version(compiler_type, c_compiler_exec, cxx_compiler_exec,
                 pass
             family = "MinGW" if "mingw" in first_line.lower() else "GCC"
             return f"{family}-{ver}"
-        return f"Clang-{ver}"
+        return f"Zig-{ver}" if compiler_type == "zig" else f"Clang-{ver}"
     except (OSError, subprocess.CalledProcessError):
         log.warning(f"Cannot query compiler: {compiler_exec}")
         return ""
@@ -759,7 +793,7 @@ def detect_compiler_version(compiler_type, c_compiler_exec, cxx_compiler_exec,
 def prepare_build_dir(create=True):
     global BUILD_DIR, BUILD_DIR_TYPE
     if BUILD_DIR is None or BUILD_DIR_TYPE != BUILD_TYPE:
-        suffix = BUILD_TYPE
+        suffix = f"{TARGET_TRIPLE}-{BUILD_TYPE}" if TARGET_TRIPLE else BUILD_TYPE
         if OUTPUT_DIR_USE_SUBDIR and SUBDIR_USE_COMPILER:
             compiler_id = detect_compiler_version(
                 COMPILER_TYPE,
@@ -769,7 +803,7 @@ def prepare_build_dir(create=True):
                 HOST_ARCH or "x64"
             )
             if compiler_id:
-                suffix = f"{compiler_id}-{BUILD_TYPE}"
+                suffix = f"{compiler_id}-{suffix}"
 
         if OUTPUT_DIR:
             if os.path.isabs(OUTPUT_DIR):
@@ -1121,35 +1155,6 @@ def conan_output(*args):
     return subprocess.check_output(["conan"] + list(args), universal_newlines=True).strip()
 
 
-def configured_compiler_info():
-    """Family, major version and driver pair already derived from [compiler] compiler."""
-    if not CONFIG_COMPILER:
-        raise RuntimeError("Set [compiler] compiler before generating a Conan profile")
-    families = {"gcc": "gcc", "g++": "gcc", "clang": "clang", "clang++": "clang"}
-    family = families.get(get_compiler_type(C_COMPILER_EXEC))
-    other_family = families.get(get_compiler_type(CXX_COMPILER_EXEC))
-    if family != other_family:
-        raise RuntimeError(f"Configured C/C++ drivers mix compiler families: {C_COMPILER_EXEC} vs {CXX_COMPILER_EXEC}")
-    if family is None:
-        raise RuntimeError(f"Unsupported compiler for automatic Conan profiles: {CONFIG_COMPILER}; set [conan] build/host explicitly")
-    versions = []
-    for driver in (C_COMPILER_EXEC, CXX_COMPILER_EXEC):
-        try:
-            version = subprocess.check_output([driver, "-dumpfullversion", "-dumpversion"],
-                                              env=CMAKE_RUN_ENV, universal_newlines=True,
-                                              stderr=subprocess.DEVNULL).strip()
-        except OSError as error:
-            raise RuntimeError(f"Configured compiler not found: {driver} ({error.strerror})")
-        if not re.fullmatch(r"\d+(?:\.\d+)*", version):
-            raise RuntimeError(f"Cannot detect compiler version: {driver}")
-        versions.append(version.split(".")[0])
-    if versions[0] != versions[1]:
-        raise RuntimeError(f"Configured C/C++ compiler versions differ: {versions[0]} vs {versions[1]}")
-    executables = json.dumps({"c": C_COMPILER_EXEC.replace("\\", "/"), "cpp": CXX_COMPILER_EXEC.replace("\\", "/")},
-                             ensure_ascii=False, separators=(",", ":"))
-    return family, versions[0], executables
-
-
 def compiler_profile_buildenv():
     """Resolve tools from the configured drivers and matching executable prefixes, without arch guesses."""
     env = CMAKE_RUN_ENV or os.environ
@@ -1195,44 +1200,167 @@ def compiler_profile_buildenv():
     return result, directories, sysroot
 
 
-def compiler_profile_name():
-    """Profile name taken from [compiler] compiler; a path contributes only its file name."""
-    value = (CONFIG_COMPILER or "").strip()
-    if not value:
-        return None
-    name = os.path.basename(value.replace("\\", "/"))
-    name = re.sub(r"\.exe$", "", name, flags=re.IGNORECASE)
-    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
-        raise RuntimeError(f"Cannot derive a Conan profile name from [compiler] compiler = {value}; set [conan] build/host explicitly")
-    return name
+def use_target_profile():
+    if COMPILER_TYPE == "zig" or TARGET_TRIPLE:
+        return True
+    # Conan detect can assign MSVC runtime settings to LLVM-MinGW.
+    if OS_TYPE == "windows" and CONFIG_COMPILER and COMPILER_TYPE == "clang++":
+        machine = target_machine("")
+        return "windows-gnu" in machine or "mingw32" in machine
+    return False
 
 
-def profile_matches_compiler(name, family, major):
+def conan_profile_names(check_pair=False):
+    host = CONAN_HOST or CONAN_BUILD
+    check_pair = check_pair and COMPILER_TYPE != "zig"
+    if not host or check_pair:
+        if COMPILER_TYPE == "zig":
+            family, args = "zig-clang", ["cc", "-dumpversion"]
+        elif COMPILER_TYPE in ("gcc", "g++"):
+            family, args = "gcc", ["-dumpfullversion", "-dumpversion"]
+        else:
+            family, args = "clang", ["-dumpversion"]
+
+        def major_version(driver):
+            version = subprocess.check_output([driver] + args, env=CMAKE_RUN_ENV, universal_newlines=True)
+            return version.strip().split(".")[0]
+
+        major = major_version(C_COMPILER_EXEC)
+        if check_pair:
+            cxx_major = major_version(CXX_COMPILER_EXEC)
+            if major != cxx_major:
+                raise RuntimeError(f"Configured C/C++ compiler versions differ: {major} vs {cxx_major}")
+        if not host:
+            host = f"{family}-{major}" + ("-" + TARGET_TRIPLE if TARGET_TRIPLE else "")
+    return CONAN_BUILD or host, host
+
+
+def conan_target_arch(machine):
+    cpu = machine.split("-")[0]
+    arch = {"aarch64": "armv8", "arm64": "armv8", "amd64": "x86_64",
+            "powerpc64le": "ppc64le", "powerpc64": "ppc64"}.get(cpu, cpu)
+    if re.fullmatch(r"i[3-6]86", cpu):
+        arch = "x86"
+    if cpu.startswith("armv7"):
+        arch = "armv7hf" if machine.endswith("hf") else "armv7"
+    return arch
+
+
+def conan_target_settings(machine, defines):
+    """Translate the driver's effective target (including ABI) to Conan settings."""
+    arch = conan_target_arch(machine)
+    if defines.get("__ARM_ARCH") == "7":
+        arch = "armv7hf" if "__ARM_PCS_VFP" in defines else "armv7"
+    systems = {"windows": "Windows", "mingw32": "Windows", "linux": "Linux",
+               "darwin": "Macos", "macos": "Macos", "freebsd": "FreeBSD"}
+    for token in machine.split("-")[1:]:
+        system = systems.get(token) or systems.get(re.sub(r"[\d.]+$", "", token))
+        if system and "android" not in machine:
+            return system, arch
+    raise RuntimeError(f"Cannot infer Conan settings for {machine}; set [conan] build and host explicitly")
+
+
+def target_driver_args(triple, language):
+    if COMPILER_TYPE == "zig":
+        return [language] + (["-target", triple] if triple else [])
+    return ["--target=" + triple] if triple else []
+
+
+def target_machine(triple):
+    cmd = [C_COMPILER_EXEC] + target_driver_args(triple, "cc") + ["-dumpmachine"]
+    return subprocess.check_output(cmd, env=CMAKE_RUN_ENV, universal_newlines=True).strip()
+
+
+def render_target_profile(triple):
+    zig = COMPILER_TYPE == "zig"
+    cxx = target_driver_args(triple, "c++")
+    # Probe the actual target headers, not Conan's build-machine defaults.
+    machine = target_machine(triple)
+    macros = subprocess.check_output([CXX_COMPILER_EXEC] + cxx + ["-dM", "-E", "-x", "c++", "-"],
+                                     input="#include <cstddef>\n", env=CMAKE_RUN_ENV, universal_newlines=True)
+    defines = dict(re.findall(r"^#define (\w+) ([^\n]+)", macros, re.M))
+    system, arch = conan_target_settings(machine, defines)
+    major = defines.get("__clang_major__")
+    if "_LIBCPP_VERSION" in defines:
+        libcxx = "libc++"
+    elif "__GLIBCXX__" in defines:
+        libcxx = "libstdc++11" if defines.get("_GLIBCXX_USE_CXX11_ABI") == "1" else "libstdc++"
+    else:
+        raise RuntimeError(f"Unknown C++ library for {machine}; set [conan] build and host explicitly")
+    cppstd = {"199711": "98", "201103": "11", "201402": "14", "201703": "17",
+              "202002": "20", "202302": "23"}.get(defines.get("__cplusplus", "").rstrip("L"))
+    if not major or not cppstd:
+        raise RuntimeError(f"Cannot detect Clang version or C++ standard for {machine}")
+
+    cc_path, cxx_path = cmake_path(C_COMPILER_EXEC), cmake_path(CXX_COMPILER_EXEC)
+    if " " in cc_path:
+        cc_path = f'"{cc_path}"'
+    if " " in cxx_path:
+        cxx_path = f'"{cxx_path}"'
+    env = {"CC": " ".join([cc_path] + target_driver_args(triple, "cc")),
+           "CXX": " ".join([cxx_path] + cxx)}
+    if zig:
+        env.update(AR=cc_path + " ar", RANLIB=cc_path + " ranlib")
+    else:
+        for tool in ("ar", "ranlib"):
+            suffix = ".exe" if OS_TYPE == "windows" else ""
+            llvm_tool = os.path.join(os.path.dirname(C_COMPILER_EXEC), "llvm-" + tool + suffix)
+            if os.path.isfile(llvm_tool) and os.access(llvm_tool, os.X_OK):
+                env[tool.upper()] = cmake_path(llvm_tool)
+
+    profile = ["[settings]", f"os={system}", f"arch={arch}",
+               "build_type=Release", "compiler=clang", f"compiler.version={major}",
+               f"compiler.libcxx={libcxx}", f"compiler.cppstd={cppstd}", "", "[buildenv]"]
+    profile.extend(f"{key}={value}" for key, value in env.items())
+    if zig:
+        archive = cc_path.replace('"', r'\"') + " ar rcs <TARGET> <LINK_FLAGS> <OBJECTS>"
+        rules = {f"CMAKE_{lang}_CREATE_STATIC_LIBRARY": archive for lang in ("C", "CXX")}
+        profile += ["", "[conf]", "!&:tools.cmake.cmaketoolchain:extra_variables*=" + json.dumps(rules, ensure_ascii=False)]
+    else:
+        profile.append("PATH=+(path)" + cmake_path(os.path.dirname(C_COMPILER_EXEC)))
+    return "\n".join(profile) + "\n"
+
+
+def write_target_profile(build, host):
+    profiles_dir = os.path.join(conan_output("config", "home"), "profiles")
+    os.makedirs(profiles_dir, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=profiles_dir)
     try:
-        result = subprocess.run(["conan", "profile", "show", "-pr:b", name, "-pr:h", name, "-f", "json"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=True)
-        settings = json.loads(result.stdout)["host"]["settings"]
-        return settings.get("compiler") == family and str(settings.get("compiler.version", "")).split(".")[0] == major
-    except (subprocess.CalledProcessError, ValueError, KeyError):
-        return False
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            if TARGET_TRIPLE and build == host:
+                f.write('{% if context == "build" %}\n')
+                f.write(render_target_profile(""))
+                f.write("{% else %}\n")
+            f.write(render_target_profile(TARGET_TRIPLE))
+            if TARGET_TRIPLE and build == host:
+                f.write("{% endif %}\n")
+        os.replace(temporary, os.path.join(profiles_dir, host))
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+    log.info(f"Generated Conan profile: {host}")
+    if build != host:
+        log.info(f"Build profile left unchanged: {build}")
 
 
 def generate_conan_profile():
     if MSVC_ENABLE and MSVC_ENV_SCRIPT:
         raise RuntimeError("Automatic Conan profile generation does not support MSVC; use the default profile or set [conan] build/host")
-    family, major, _ = configured_compiler_info()
-    build = (CONAN_BUILD or "").strip()
-    host = (CONAN_HOST or "").strip()
-    name = host or build or compiler_profile_name()
-    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
-        raise RuntimeError("Profile name may only contain letters, digits, '.', '_', '+' or '-'")
+    if not CONFIG_COMPILER:
+        raise RuntimeError("Set [compiler] compiler before generating a Conan profile")
+    build, name = conan_profile_names(check_pair=True)
+    if OS_TYPE == "windows" and build.lower() == name.lower():
+        build = name
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name) or name in (".", ".."):
+        raise RuntimeError(f"Invalid Conan profile name: {name}")
+    if use_target_profile():
+        write_target_profile(build, name)
+        return
     buildenv, directories, sysroot = compiler_profile_buildenv()
     env = (CMAKE_RUN_ENV or os.environ).copy()
     env.update(CC=C_COMPILER_EXEC, CXX=CXX_COMPILER_EXEC)
     run_cmd(["conan", "profile", "detect", "--name", name, "--force"], env=env)
     path = conan_output("profile", "path", name)
-    if not profile_matches_compiler(name, family, major):
-        raise RuntimeError(f"Detected profile {name} does not match {family} {major}; inspect {path}")
     with open(path, encoding="utf-8") as f:
         content = f.read()
     lines = [content.rstrip(), "", "[buildenv]"]
@@ -1259,33 +1387,13 @@ def prepare_conan_profiles():
     build = (CONAN_BUILD or "").strip()
     host = (CONAN_HOST or "").strip()
     auto_build, auto_host = not build, not host
-    executables = ""
     if CONFIG_COMPILER and not (MSVC_ENABLE and MSVC_ENV_SCRIPT):
-        family, major, executables = configured_compiler_info()
-        if auto_build or auto_host:
-            # Unset entries follow the explicitly configured profile, else the [compiler] driver name.
-            selected = host or build or compiler_profile_name()
-            log.info("Conan profile selection: %s ([compiler] compiler = %s, %s %s)", selected, CONFIG_COMPILER, family, major)
-            build = build or selected
-            host = host or selected
-        # Explicit names are checked the same way: existence plus compiler family and major version.
-        names = set(json.loads(conan_output("profile", "list", "-f", "json")))
-        for context, profile in (("build", build), ("host", host)):
-            if not profile:
-                continue
-            if profile not in names:
-                raise RuntimeError(f"No Conan profile named {profile} for {context}; run --conan-profile first or set [conan] build/host")
-            if not profile_matches_compiler(profile, family, major):
-                raise RuntimeError(f"Conan profile {profile} does not match {family} {major} or cannot be loaded; run --conan-profile to regenerate it")
+        build, host = conan_profile_names()
     CONAN_PROFILE_ARGS = []
     for context, profile in (("build", build), ("host", host)):
         if profile:
             CONAN_PROFILE_ARGS += [f"--profile:{context}", profile]
     log.info(f"Conan config: {CONFIG_FILE} (script: {os.path.abspath(__file__)})")
-    result = subprocess.run(["conan", "profile", "show"] + CONAN_PROFILE_ARGS,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-    if result.returncode:
-        raise RuntimeError((result.stderr or result.stdout).strip() or "Cannot load selected Conan profiles")
     log.info(f"Conan profiles: build={build or 'default'}, host={host or 'default'}")
     log.info("Conan profile sources: build=%s, host=%s",
              "configured" if not auto_build else "auto" if build else "default",
@@ -1303,6 +1411,8 @@ def run_conan_install():
 
     if os.path.isfile(conan_file_txt) or os.path.isfile(conan_file_py):
         cmd = ["conan", "install", SOURCE_DIR, "-s", f"build_type={BUILD_TYPE}", "--output-folder", BUILD_DIR, "--build=missing"]
+        generator_conf = f"tools.cmake.cmaketoolchain:generator={GENERATOR}"
+        cmd += ["-c:h", generator_conf, "-c:b", generator_conf]
         cmd += CONAN_PROFILE_ARGS
 
         options_list = []
@@ -1426,6 +1536,29 @@ def get_custom_toolchain_file():
         sys.exit(1)
     return cmake_path(custom_file)
 
+def compiler_toolchain_lines(triple):
+    lines = []
+    if triple:
+        system = cmake_target_system(triple)
+        if system:
+            lines.append(f"set(CMAKE_SYSTEM_NAME {system})")
+        lines.append(f"set(CMAKE_SYSTEM_PROCESSOR {triple.split('-')[0]})")
+    if COMPILER_TYPE == "zig":
+        target_args = f" -target {triple}" if triple else ""
+        lines += [
+            f'set(CMAKE_C_COMPILER_ARG1 "cc{target_args}")',
+            f'set(CMAKE_CXX_COMPILER_ARG1 "c++{target_args}")',
+        ]
+        zig = cmake_path(C_COMPILER_EXEC)
+        for lang in ("C", "CXX"):
+            lines.append(f'set(CMAKE_{lang}_CREATE_STATIC_LIBRARY [=["{zig}" ar rcs <TARGET> <LINK_FLAGS> <OBJECTS>]=])')
+    elif triple:
+        lines += [
+            f"set(CMAKE_C_COMPILER_TARGET {triple})",
+            f"set(CMAKE_CXX_COMPILER_TARGET {triple})",
+        ]
+    return lines
+
 def write_cbuild_toolchain(vcpkg_toolchain_file, conan_toolchain_file, custom_toolchain_file):
     """Generate the single CMake toolchain entry point used by cbuild."""
     toolchain_file = os.path.join(BUILD_DIR, "cbuild_toolchain.cmake")
@@ -1434,6 +1567,7 @@ def write_cbuild_toolchain(vcpkg_toolchain_file, conan_toolchain_file, custom_to
         "# Edit the configured [toolchain] custom_file instead.",
         "",
     ]
+    lines.extend(compiler_toolchain_lines(TARGET_TRIPLE))
 
     if custom_toolchain_file:
         lines += [
@@ -1506,7 +1640,7 @@ def prepare_cmake_toolchain():
     vcpkg_toolchain_file = get_vcpkg_toolchain_file() if VCPKG_ENABLER else None
     custom_toolchain_file = get_custom_toolchain_file()
 
-    if vcpkg_toolchain_file or custom_toolchain_file:
+    if COMPILER_TYPE == "zig" or TARGET_TRIPLE or vcpkg_toolchain_file or custom_toolchain_file:
         CMAKE_TOOLCHAIN_FILE = write_cbuild_toolchain(
             vcpkg_toolchain_file,
             conan_toolchain_file,

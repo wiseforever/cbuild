@@ -119,7 +119,7 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | \
 - `cb_install.sh` 默认保留自身安装目录、变体和来源（显式参数优先），但版本默认跟随 `master/CB_VERSION`；需要固定时加 `--release`。
 - 全局和 `--simple` 安装保留目标提交的 `CB_VERSION`，其内容可以与标签名不同。全局安装另在 `.install.cfg` 的 `INSTALL_RELEASE` 中记录所选标签。旧安装器需通过新版 `master/install.sh` 更新。
 - `cb.sh --version` 和 `cb.py --version` 直接显示脚本所在目录的 `CB_VERSION` 内容，保留 `v` 前缀，不限制版本号格式，也不读取项目 `cb.conf`。
-- 升级核心版本只需编辑根目录的 `CB_VERSION`，写入一行完整的 Git 标签，如 `v0.0.1` 或 `v0.0.1-rc.1`。提交后在该提交上创建同名标签。每个远端都应先推送标签，再推送 `master`。已发布的标签保持不变。
+- 升级核心版本只需编辑根目录的 `CB_VERSION`，写入一行完整的 Git 标签，如 `v0.0.1` 或 `v0.0.2-beta.1`。提交后在该提交上创建同名标签。每个远端都应先推送标签，再推送 `master`。已发布的标签保持不变。
 
 全局安装后，在项目目录中通过完整路径使用：
 
@@ -238,12 +238,28 @@ rm -rf .vscode/ cmake/cbuild_bak/
 `cb.py` 与 `cb.sh` 的行为如下：
 
 - `[compiler] compiler` **留空或未配置**：不注入 `-DCMAKE_C_COMPILER` / `-DCMAKE_CXX_COMPILER`，按系统环境正常调用 CMake。
-- `compiler` **已配置**：只写一个 GCC 或 Clang 驱动，脚本自动配对 C/C++ 编译器，再注入两个 CMake 参数。
+- `compiler` **已配置**时，脚本根据 GCC、Clang 或 Zig 驱动设置 CMake 的 C/C++ 编译器。
   - `gcc` → `gcc/g++`，`gcc-9` → `gcc-9/g++-9`。
   - `clang` → `clang/clang++`，`clang-14` → `clang-14/clang++-14`；不会将 Clang 与 G++ 混配。
+  - `zig`、`zig.exe` 或带数字版本后缀的 `zig-0.17.1` 使用同一程序的 `cc` 和 `c++` 子命令。填写驱动名称或路径即可。`-g` 生成的 CMake 工具链直接调用 `zig ar rcs` 创建 C 和 C++ 静态库并生成索引。
   - 支持交叉前缀、`.exe` 后缀和路径，也接受对应的 C++ 驱动名作为入口；优先寻找同目录的配套驱动，再查找同名 PATH 项。
   - 编译器目录仅临时补到当前子进程的 `PATH`，不改写持久环境。
 - `MSVC` 模式（`[msvc] enable=1` 且 `msvc_env_script` 有效）通过 `vcvarsall.bat` 初始化 CMake 构建环境。
+
+### 使用 Clang 或 Zig 交叉编译
+
+例如，使用 Zig 构建 Linux ARM64 程序，Windows 上需先设置 `[msvc] enable = 0`。
+
+```ini
+[compiler]
+compiler = zig
+target_triple = aarch64-linux-gnu
+```
+
+- 留空或省略 `target_triple` 使用编译器默认目标。只有显式选择 Clang 或 Zig 才能设置该项。GCC 交叉编译请直接填写 `aarch64-linux-gnu-gcc` 等驱动名。
+- 运行 `-g` 后再执行 `-b`。默认构建目录为 `build/aarch64-linux-gnu-Release`。关闭 `output_dir_use_subdir` 后，切换目标平台前请清理构建目录或更换 `output_dir`。仅在本机能执行目标程序时使用 `-r`。
+- cbuild 根据目标设置 CMake 系统和处理器，向 Zig 传入 `-target`，为 Clang 设置 `CMAKE_C_COMPILER_TARGET` 和 `CMAKE_CXX_COMPILER_TARGET`。目标名称须符合所选驱动的语法。可通过 `[toolchain] custom_file` 指定额外的 sysroot、SDK 或未识别的目标系统。
+- 直接填写编译器接受的目标三元组。上例中的 `aarch64-linux-gnu` 同样适用于 Clang。其他平台的写法可能不同，例如 Windows ARM64 可用 Zig 的 `aarch64-windows-gnu` 或 LLVM-MinGW 的 `aarch64-w64-mingw32`。
 
 说明：这里的 `PATH` 处理仅对当前 `cb.py`/`cb.sh` 启动的子进程生效，不会修改系统级或用户级环境变量。
 
@@ -287,18 +303,20 @@ parallel_jobs = auto
 
 ## 编译器相关配置（不含 MSVC）；msvc 的 enable 生效时此项无效
 [compiler]
-## 单一编译器驱动，自动配对 C/C++；也支持 gcc-9、clang、clang-14、交叉前缀及驱动路径
+## 自动配对 C/C++ 编译器，支持 gcc、clang、zig、版本后缀及驱动路径
 compiler = gcc
+## 仅用于 Clang 和 Zig，直接填写目标三元组，留空使用默认目标
+# target_triple = aarch64-linux-gnu
 
 ## Conan 包管理器配置
 [conan]
 ## 是否使用 Conan
 enable = 1
 
-## 显式 build profile；未配置时使用与 compiler 同名的 profile（如 gcc、clang-14）
+## 本机工具使用的 profile。仅填一项时 build 和 host 共用该名称
 # build = gcc
 
-## 显式 host profile；未配置时使用与 compiler 同名的 profile（如 gcc、clang-14）
+## 目标依赖使用的 profile。两项不同名时只生成 host
 # host = gcc
 
 ## vcpkg 包管理器配置
@@ -337,7 +355,31 @@ host_arch = x64
 
 ### Conan profile
 
-使用 `[compiler] compiler` 指定工具链，例如 `gcc-9`；脚本从同目录或 PATH 配对 GCC/G++（Clang 同理），Conan profile 和 CMake 共用该配对。生成的 profile 名称取自配置，并检查两个驱动的主版本。
+`--conan` 使用与 `-g` 相同的 CMake 生成器，通过 `-c:h` 和 `-c:b` 分别传给 Conan 的目标依赖和本机构建工具。生成器配置仅对本次安装生效。
+
+`--conan-profile` 在写入文件前比较 GCC 或 Clang 的 C 和 C++ 驱动主版本。主版本不一致时停止生成，已有文件保持不变。Zig 的两个驱动共用同一程序。`--conan` 跳过这项检查。
+
+#### Zig、Windows 上的 LLVM-MinGW 和配置了 `target_triple` 的 Clang
+
+首次使用或切换工具链时，依次执行 `--conan-profile`、`--conan` 和 `-g`。仅第一步会生成或覆盖 profile。默认名称使用 Clang 主版本号。下表假设 Zig 内置的 Clang 和独立的 Clang 均为 22，且 `[conan] build`、`host` 均留空。
+
+| compiler | target_triple | build 和 host 共用的 profile |
+| --- | --- | --- |
+| zig | 留空 | zig-clang-22 |
+| clang | 留空 | clang-22 |
+| zig | aarch64-linux-gnu | zig-clang-22-aarch64-linux-gnu |
+| clang | aarch64-linux-gnu | clang-22-aarch64-linux-gnu |
+
+- 默认只生成一份 profile。设置了目标三元组时，Conan 按模板变量 `context` 选择配置。构建本机工具时使用驱动的默认目标，构建目标依赖时使用 `target_triple`。
+- 只填一项或两项同名时，build 和 host 共用一份 profile。Windows 下生成时忽略名称的大小写差异。两项不同名时，`--conan-profile` 只生成 host，已有的 build 保持不变。
+- 生成器从驱动和目标 C++ 头文件探测系统、架构、Clang 主版本、C++ 标准和标准库。Zig 使用内置 Clang 的版本。需要能找到目标平台的 `<cstddef>`。额外 SDK、特殊 ABI 或无法探测的平台请手动配置两个 profile。
+- 生成的 profile 包含 `[settings]` 和 `[buildenv]`。Zig 还在 `[conf]` 中为使用 Conan CMakeToolchain 的依赖配置 C 和 C++ 静态库归档规则，调用 `zig ar rcs`。项目自身和动态库沿用原有规则。
+- `--conan` 将选定的 profile 直接传给 `conan install`，由 Conan 加载和校验。使用已有 profile 时可跳过 `--conan-profile`。
+- `zig-` 前缀只用于自动命名。手动指定的名称和目标三元组保持原样。
+
+#### GCC 和其他未配置 `target_triple` 的 Clang
+
+使用 `[compiler] compiler` 指定工具链，例如 `gcc-9`。脚本从同目录或 PATH 配对 C/C++ 驱动。生成 profile 和配置 CMake 时使用该配对。
 
 ```bash
 bash cb.sh --conan-profile       # 优先按 conan.host 命名；未配置时采用回退规则
@@ -346,13 +388,13 @@ bash cb.sh --conan
 bash cb.sh -g
 ```
 
-- 生成名称原样取自配置：优先 `conan.host`，未配 host 时用 `conan.build`，均未配置时用 `[compiler] compiler` 的文件名（`gcc` → `gcc`、`gcc-9` → `gcc-9`、`clang-14` → `clang-14`；路径只取末段，`/opt/gcc/gcc-9` → `gcc-9`），不改写名称。名称只允许字母、数字及 `._+-`，不符时报错。名称只是标签；`compiler.version` 仍由 `[compiler]` 配置的实际编译器决定，不从 profile 名称反推版本。
+- 生成名称优先使用 `conan.host`，其次使用 `conan.build`。两者均留空时，按实际编译器家族和主版本命名，例如 GCC 13.2.1 使用 `gcc-13`，Clang 19.1.7 使用 `clang-19`。名称只允许字母、数字及 `._+-`。
 - 生成命令只处理当前配置工具链对应的一个 profile，直接覆盖、不备份；不要求启用 Conan，不安装依赖或配置项目。build/host 均配置且不同时仅生成 host，build 保持不变。
 - `[buildenv]` 显式写入 `CC`、`CXX`，通过编译器自身的工具查询、对应前缀及工具链目录定位 `AR`、`AS`、`LD`、`NM`、`RANLIB`、`STRIP`、`OBJCOPY`、`OBJDUMP`，并将编译器目录加入 `PATH`。找不到的工具会警告并省略；驱动名带前缀时不因缺少配套工具而回退到无前缀的 binutils。
 - 编译器路径由 `[buildenv]` 提供。编译器报告有效 sysroot 时（GCC 的 `-print-sysroot`），同时写入 `[buildenv] SYSROOT` 和 `[conf] tools.build:sysroot`；不支持该查询的编译器跳过。
-- 启用 Conan 且项目存在依赖清单时，由 `--conan` 选择并校验 profile：显式配置的 build/host 各自优先，缺省项严格使用与 `[compiler] compiler` 同名的 profile（`compiler = gcc` → `gcc`，`compiler = gcc-9` → `gcc-9`，路径取文件名），不篡改名称、不扫描其他 profile、不自行推断目标架构。只配了 build 或 host 其中一项时，缺省项沿用已配置的那一项（与生成规则一致）。显式配置的名称同样校验存在性及 `compiler`/主版本，任何一侧不满足都报错并提示运行 `--conan-profile`。
-- 显式配置的 profile 不存在或无法加载时，`--conan` 和 `-g` 均报错，不回退到自动匹配。日志显示实际配置文件、脚本路径及 build/host 的来源（configured / auto / default）。
-- 匹配过程不改写已有 profile；Conan 依赖构建使用选中 profile 的 `[buildenv]`，因此已有 profile 也需在该段正确配置工具链。本项目的 CMake 配置仍接收 cbuild 显式传入的编译器参数。
+- `--conan` 按相同规则选择 profile。只配置一项时，build 和 host 共用该名称。由 `conan install` 加载和校验 profile。
+- 日志显示配置文件、脚本路径及 build 和 host 的来源（configured / auto / default）。
+- 选择 profile 时保留已有文件的内容。依赖按 Conan 配置构建，项目自身的 CMake 配置使用 cbuild 指定的编译器。
 - `-g` 只负责工具链与 CMake 配置：不查询、不校验、不记录 Conan profile，直接使用构建目录中已有的 Conan 生成文件。`-b` 只执行构建，同样不涉及 Conan 与工具链；构建目录尚未配置时直接提示先 `-g`。因此修改 `[compiler] compiler` 或 profile 后，需要自己先执行 `--conan`，再执行 `-g`。
 - `os`、`arch`、`compiler.cppstd` 由 Conan 探测，具体的目标平台设置由 profile 维护。
 - 交叉编译时请显式维护本机 build 与目标 host profile，并在生成后校正目标 `os/arch`、ABI、SDK、三元组及额外选项。`conan profile detect` 主要探测当前机器，不能将其默认设置当作目标平台设置；缺省匹配只按名称，不能区分不同目标。

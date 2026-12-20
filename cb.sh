@@ -21,6 +21,9 @@ cmake_minor=""
 C_COMPILER=""
 CXX_COMPILER=""
 CONFIG_COMPILER=""
+ZIG_DRIVER='^zig(-[0-9]+(\.[0-9]+)*)?(\.exe)?$'
+TARGET_TRIPLE=""
+TARGET_SYSTEM=""
 CONFIG_C_COMPILER=""
 CONFIG_CXX_COMPILER=""
 CONAN_ENABLE="false"
@@ -54,9 +57,6 @@ RUN_TARGET=""
 
 SHOULD_CONAN_BUILD="false"
 SHOULD_CONAN_PROFILE="false"
-COMPILER_FAMILY=""
-COMPILER_MAJOR=""
-COMPILER_EXECUTABLES=""
 COMPILER_SYSROOT=""
 declare -a COMPILER_BUILDENV=()
 declare -a CONAN_PROFILE_ARGS=()
@@ -261,11 +261,12 @@ load_config() {
   local unsupported_key
   for unsupported_key in c_compiler cpp_compiler; do
     if [[ -n "${settings[compiler.$unsupported_key]+set}" ]]; then
-      log_err "Unsupported [compiler] options: c_compiler/cpp_compiler; configure compiler = gcc, gcc-9, clang or a toolchain driver path"
+      log_err "Unsupported [compiler] options: c_compiler/cpp_compiler; configure compiler = gcc, clang, zig or a toolchain driver path"
       exit 1
     fi
   done
   CONFIG_COMPILER="${settings[compiler.compiler]-}"
+  TARGET_TRIPLE="${settings[compiler.target_triple]-}"
   CONFIG_C_COMPILER=""
   CONFIG_CXX_COMPILER=""
   C_COMPILER=""
@@ -313,23 +314,31 @@ resolve_compiler_and_bin_dir() {
   [[ -n "$compiler_value" ]] || return 0
 
   if [[ "$compiler_value" == *"/"* || "$compiler_value" == *"\\"* ]]; then
+    if [[ "$OS_TYPE" == "windows" ]]; then
+      compiler_value="${compiler_value//\\//}"
+    fi
     if [[ "$compiler_value" == /* ]] || is_windows_abs_path "$compiler_value"; then
       RESOLVED_COMPILER="$compiler_value"
     else
       RESOLVED_COMPILER="$PWD/$compiler_value"
     fi
-    RESOLVED_BIN_DIR="$(dirname "$RESOLVED_COMPILER")"
-    return 0
+  else
+    RESOLVED_COMPILER="$(type -P "$compiler_value" || true)"
+    if [[ -z "$RESOLVED_COMPILER" ]]; then
+      RESOLVED_COMPILER="$compiler_value"
+      return 0
+    fi
   fi
 
-  local resolved
-  resolved="$(type -P "$compiler_value" || true)"
-  if [[ -n "$resolved" ]]; then
-    RESOLVED_COMPILER="$resolved"
-    RESOLVED_BIN_DIR="$(dirname "$resolved")"
-  else
-    RESOLVED_COMPILER="$compiler_value"
+  # Git Bash may omit .exe, but Windows CMake needs the full filename.
+  if [[ "$OS_TYPE" == windows ]]; then
+    if [[ "$RESOLVED_COMPILER" == *.[eE][xX][eE] ]]; then
+      RESOLVED_COMPILER="${RESOLVED_COMPILER%.*}.exe"
+    elif [[ -f "$RESOLVED_COMPILER.exe" ]]; then
+      RESOLVED_COMPILER+=".exe"
+    fi
   fi
+  RESOLVED_BIN_DIR="$(dirname "$RESOLVED_COMPILER")"
 }
 
 msvc_enabled() {
@@ -345,8 +354,13 @@ configure_compiler_pair() {
   resolved="$RESOLVED_COMPILER"
   directory="$RESOLVED_BIN_DIR"
   base="$(basename "$resolved")"
+  if [[ "$base" =~ $ZIG_DRIVER ]]; then
+    CONFIG_C_COMPILER="$resolved"
+    CONFIG_CXX_COMPILER="$resolved"
+    return 0
+  fi
   if [[ ! "$base" =~ ^(.*-)?(gcc|g\+\+|clang|clang\+\+)(-[0-9]+(\.[0-9]+)*)?(\.exe)?$ ]]; then
-    log_err "Unsupported [compiler] compiler: $CONFIG_COMPILER; use a GCC or Clang driver"
+    log_err "Unsupported [compiler] compiler: $CONFIG_COMPILER; use a GCC, Clang or Zig driver"
     exit 1
   fi
   prefix="${BASH_REMATCH[1]}"
@@ -523,7 +537,9 @@ get_compiler_type() {
   fi
   local base
   base="$(basename "${CXX_COMPILER:-$C_COMPILER}" | tr '[:upper:]' '[:lower:]')"
-  if [[ "$base" =~ ^(.*-)?(gcc|g\+\+|clang|clang\+\+)(-[0-9]+(\.[0-9]+)*)?(\.exe)?$ ]]; then
+  if [[ "$base" =~ $ZIG_DRIVER ]]; then
+    printf 'zig'
+  elif [[ "$base" =~ ^(.*-)?(gcc|g\+\+|clang|clang\+\+)(-[0-9]+(\.[0-9]+)*)?(\.exe)?$ ]]; then
     printf '%s' "${BASH_REMATCH[2]}"
   else
     case "$base" in
@@ -533,10 +549,46 @@ get_compiler_type() {
   fi
 }
 
+validate_target_triple() {
+  [[ -n "$TARGET_TRIPLE" ]] || return 0
+  if [[ -z "$CONFIG_COMPILER" || ( "$COMPILER_TYPE" != clang++ && "$COMPILER_TYPE" != zig ) ]]; then
+    log_err "[compiler] target_triple requires Clang or Zig with MSVC disabled"
+    return 1
+  fi
+  if [[ ! "$TARGET_TRIPLE" =~ ^[a-zA-Z0-9_]+(-[a-zA-Z0-9_][a-zA-Z0-9_.+]*)+$ ]]; then
+    log_err "Invalid [compiler] target_triple: $TARGET_TRIPLE"
+    return 1
+  fi
+}
+
+configure_cmake_target_system() {
+  [[ -n "$TARGET_TRIPLE" ]] || return 0
+  # Match the OS component with or without a vendor, e.g. aarch64-unknown-linux-gnu.
+  case "-${TARGET_TRIPLE#*-}-" in
+    *-android*-*) TARGET_SYSTEM=Android ;;
+    *-linux-*|*-linux.*-*) TARGET_SYSTEM=Linux ;;
+    *-windows-*|*-windows.*-*|*-mingw32-*|*-win32-*) TARGET_SYSTEM=Windows ;;
+    *-darwin*-*|*-macos*-*) TARGET_SYSTEM=Darwin ;;
+    *-freebsd*-*) TARGET_SYSTEM=FreeBSD ;;
+    *-freestanding-*|*-none-*|*-eabi*-*) TARGET_SYSTEM=Generic ;;
+    *)
+      [[ -n "$CBUILD_CUSTOM_TOOLCHAIN_FILE" ]] && return 0
+      log_err "Unknown target system for $TARGET_TRIPLE; set CMAKE_SYSTEM_NAME in [toolchain] custom_file"
+      return 1 ;;
+  esac
+}
+
 detect_compiler_version() {
   local -x PATH="${CMAKE_RUN_PATH_PREFIX}${CMAKE_RUN_PATH_PREFIX:+:}$PATH"
   local ctype="$1" output first_line ver compiler_exec
   case "$ctype" in
+  zig)
+    if output="$("$C_COMPILER" version 2>/dev/null)" && [[ "$output" =~ ^([0-9]+(\.[0-9]+)*) ]]; then
+      printf 'Zig-%s' "${BASH_REMATCH[1]}"
+    else
+      log_warn "Cannot query compiler: $C_COMPILER"
+    fi
+    ;;
   gcc|g++)
     if [[ "$ctype" == "gcc" ]]; then
       compiler_exec="$C_COMPILER"
@@ -588,10 +640,11 @@ prepare_build_dir() {
   local create="${1:-true}"
   if [[ -z "$BUILD_DIR" || "$BUILD_DIR_TYPE" != "$BUILD_TYPE" ]]; then
     local compiler_id suffix="$BUILD_TYPE"
+    [[ -z "$TARGET_TRIPLE" ]] || suffix="${TARGET_TRIPLE}-${BUILD_TYPE}"
     if [[ "$OUTPUT_DIR_USE_SUBDIR" == "true" && "$SUBDIR_USE_COMPILER" == "true" ]]; then
       compiler_id="$(detect_compiler_version "$COMPILER_TYPE")"
       if [[ -n "$compiler_id" ]]; then
-        suffix="${compiler_id}-${BUILD_TYPE}"
+        suffix="${compiler_id}-${suffix}"
       fi
     fi
 
@@ -1370,59 +1423,6 @@ parse_args() {
   fi
 }
 
-gcc_json_path() {
-  local value="${1//\\//}"
-  value="${value//\"/\\\"}"
-  value="${value//$'\t'/\\t}"
-  value="${value//$'\n'/\\n}"
-  value="${value//$'\r'/\\r}"
-  printf '%s' "$value"
-}
-
-configured_compiler_info() {
-  local -x PATH="${CMAKE_RUN_PATH_PREFIX}${CMAKE_RUN_PATH_PREFIX:+:}$PATH"
-  local driver base family="" driver_family="" version major=""
-  if [[ -z "$CONFIG_COMPILER" ]]; then
-    log_err "Set [compiler] compiler before generating a Conan profile"
-    return 1
-  fi
-  for driver in "$C_COMPILER" "$CXX_COMPILER"; do
-    base="$(basename "$driver")"
-    if [[ ! "$base" =~ ^(.*-)?(gcc|g\+\+|clang|clang\+\+)(-[0-9]+(\.[0-9]+)*)?(\.exe)?$ ]]; then
-      log_err "Unsupported compiler for automatic Conan profiles: $CONFIG_COMPILER; set [conan] build/host explicitly"
-      return 1
-    fi
-    case "${BASH_REMATCH[2]}" in
-    gcc|g++) driver_family="gcc" ;;
-    *) driver_family="clang" ;;
-    esac
-    if [[ -z "$family" ]]; then
-      family="$driver_family"
-    elif [[ "$family" != "$driver_family" ]]; then
-      log_err "Configured C/C++ drivers mix compiler families: $C_COMPILER vs $CXX_COMPILER"
-      return 1
-    fi
-  done
-  for driver in "$C_COMPILER" "$CXX_COMPILER"; do
-    if [[ ! -x "$driver" ]] && ! type -P "$driver" >/dev/null 2>&1; then
-      log_err "Configured compiler not found: $driver"
-      return 1
-    fi
-    if ! version="$("$driver" -dumpfullversion -dumpversion 2>/dev/null)" || [[ ! "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
-      log_err "Cannot detect compiler version: $driver"
-      return 1
-    fi
-    if [[ -n "$major" && "$major" != "${version%%.*}" ]]; then
-      log_err "Configured C/C++ compiler versions differ: $major vs ${version%%.*}"
-      return 1
-    fi
-    major="${version%%.*}"
-  done
-  COMPILER_FAMILY="$family"
-  COMPILER_MAJOR="$major"
-  COMPILER_EXECUTABLES="{\"c\":\"$(gcc_json_path "$C_COMPILER")\",\"cpp\":\"$(gcc_json_path "$CXX_COMPILER")\"}"
-}
-
 compiler_profile_buildenv() {
   local -x PATH="${CMAKE_RUN_PATH_PREFIX}${CMAKE_RUN_PATH_PREFIX:+:}$PATH"
   local directory base prefix="" tool query candidate nearby found
@@ -1475,64 +1475,187 @@ compiler_profile_buildenv() {
   fi
 }
 
-compiler_profile_name() {
-  local value name
-  value="$(trim "$CONFIG_COMPILER")"
-  [[ -n "$value" ]] || return 0
-  name="$(basename "${value//\\//}")"
-  name="${name%.[eE][xX][eE]}"
-  if [[ ! "$name" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
-    log_err "Cannot derive a Conan profile name from [compiler] compiler = $value; set [conan] build/host explicitly"
+use_target_profile() {
+  [[ "$COMPILER_TYPE" == zig || -n "$TARGET_TRIPLE" ]] && return 0
+  # Conan detect can assign MSVC runtime settings to LLVM-MinGW.
+  [[ "$OS_TYPE" == windows && -n "$CONFIG_COMPILER" && "$COMPILER_TYPE" == clang++ ]] || return 1
+  local machine
+  machine="$("$C_COMPILER" -dumpmachine)" || return 1
+  [[ "$machine" == *windows-gnu* || "$machine" == *mingw32* ]]
+}
+
+conan_profile_names() {
+  local check_pair="${1:-false}" version family cxx_version
+  local -a args=()
+  host="${CONAN_HOST:-$CONAN_BUILD}"
+  [[ "$COMPILER_TYPE" != zig ]] || check_pair=false
+  if [[ -z "$host" || "$check_pair" == true ]]; then
+    local -x PATH="${CMAKE_RUN_PATH_PREFIX}${CMAKE_RUN_PATH_PREFIX:+:}$PATH"
+    case "$COMPILER_TYPE" in
+      zig) family=zig-clang; args=(cc -dumpversion) ;;
+      gcc|g++) family=gcc; args=(-dumpfullversion -dumpversion) ;;
+      *) family=clang; args=(-dumpversion) ;;
+    esac
+    version="$("$C_COMPILER" "${args[@]}")" || return 1
+    version="${version%$'\r'}"
+    if [[ "$check_pair" == true ]]; then
+      cxx_version="$("$CXX_COMPILER" "${args[@]}")" || return 1
+      cxx_version="${cxx_version%$'\r'}"
+      if [[ "${version%%.*}" != "${cxx_version%%.*}" ]]; then
+        log_err "Configured C/C++ compiler versions differ: ${version%%.*} vs ${cxx_version%%.*}"
+        return 1
+      fi
+    fi
+    [[ -n "$host" ]] || host="$family-${version%%.*}${TARGET_TRIPLE:+-$TARGET_TRIPLE}"
+  fi
+  build="${CONAN_BUILD:-$host}"
+}
+
+conan_target_arch() {
+  local machine="$1" arch="${1%%-*}"
+  case "$arch" in
+    aarch64|arm64) arch=armv8 ;;
+    amd64) arch=x86_64 ;;
+    i[3-6]86) arch=x86 ;;
+    powerpc64le) arch=ppc64le ;;
+    powerpc64) arch=ppc64 ;;
+    armv7*) arch=armv7; [[ "$machine" != *hf ]] || arch=armv7hf ;;
+  esac
+  printf '%s' "$arch"
+}
+
+render_target_profile() {
+  local triple="$1" machine arch system="" macros major cppstd libcxx cc cxx bin tool exe=""
+  local -a cargs=() cppargs=()
+  if [[ "$COMPILER_TYPE" == zig ]]; then
+    cargs=(cc)
+    cppargs=(c++)
+    if [[ -n "$triple" ]]; then
+      cargs+=(-target "$triple")
+      cppargs+=(-target "$triple")
+    fi
+  elif [[ -n "$triple" ]]; then
+    cargs=("--target=$triple")
+    cppargs=("--target=$triple")
+  fi
+  # Probe the actual target headers, not Conan's build-machine defaults.
+  machine="$("$C_COMPILER" "${cargs[@]}" -dumpmachine)" || return 1
+  machine="${machine%$'\r'}"
+  arch="$(conan_target_arch "$machine")"
+  case "-$machine-" in
+    *-android*-*) ;;
+    *-windows-*|*-mingw32-*) system=Windows ;;
+    *-linux-*) system=Linux ;;
+    *-darwin*-*|*-macos*-*) system=Macos ;;
+    *-freebsd*-*) system=FreeBSD ;;
+  esac
+  if [[ -z "$system" ]]; then
+    log_err "Cannot infer Conan settings for $machine; set [conan] build and host explicitly"
     return 1
   fi
-  printf '%s' "$name"
+  macros="$("$CXX_COMPILER" "${cppargs[@]}" -dM -E -x c++ - <<< '#include <cstddef>')" || return 1
+  macros="${macros//$'\r'/}"
+  if [[ "$macros" == *'#define __ARM_ARCH 7'* ]]; then
+    arch=armv7
+    [[ "$macros" != *'#define __ARM_PCS_VFP 1'* ]] || arch=armv7hf
+  fi
+  if [[ "$macros" == *'#define _LIBCPP_VERSION '* ]]; then
+    libcxx="libc++"
+  elif [[ "$macros" == *'#define __GLIBCXX__ '* ]]; then
+    libcxx="libstdc++"
+    [[ "$macros" != *'#define _GLIBCXX_USE_CXX11_ABI 1'* ]] || libcxx="libstdc++11"
+  else
+    log_err "Unknown C++ library for $machine; set [conan] build and host explicitly"
+    return 1
+  fi
+  major="$(awk '$2=="__clang_major__" {print $3}' <<< "$macros")"
+  case "$(awk '$2=="__cplusplus" {print $3}' <<< "$macros")" in
+    199711L) cppstd=98 ;; 201103L) cppstd=11 ;; 201402L) cppstd=14 ;;
+    201703L) cppstd=17 ;; 202002L) cppstd=20 ;; 202302L) cppstd=23 ;;
+    *) cppstd="" ;;
+  esac
+  if [[ -z "$major" || -z "$cppstd" ]]; then
+    log_err "Cannot detect Clang version or C++ standard for $machine"
+    return 1
+  fi
+
+  cc="$(cmake_path "$C_COMPILER")"
+  cxx="$(cmake_path "$CXX_COMPILER")"
+  bin="${cc%/*}"
+  [[ "$OS_TYPE" != windows ]] || exe=".exe"
+  [[ "$cc" != *" "* ]] || cc="\"$cc\""
+  [[ "$cxx" != *" "* ]] || cxx="\"$cxx\""
+  printf '[settings]\nos=%s\narch=%s\nbuild_type=Release\n' "$system" "$arch"
+  printf 'compiler=clang\ncompiler.version=%s\ncompiler.libcxx=%s\ncompiler.cppstd=%s\n' "$major" "$libcxx" "$cppstd"
+  printf '\n[buildenv]\nCC=%s\nCXX=%s\n' "$cc${cargs[*]:+ ${cargs[*]}}" "$cxx${cppargs[*]:+ ${cppargs[*]}}"
+  if [[ "$COMPILER_TYPE" == zig ]]; then
+    printf 'AR=%s ar\nRANLIB=%s ranlib\n' "$cc" "$cc"
+    # Escape the quoted driver path for both CMake and the Conan dictionary.
+    local archive="$cc"
+    [[ "$cc" != \"* ]] || archive='\\\"'"${cc:1:${#cc}-2}"'\\\"'
+    archive+=" ar rcs <TARGET> <LINK_FLAGS> <OBJECTS>"
+    printf '\n[conf]\n!&:tools.cmake.cmaketoolchain:extra_variables*={"CMAKE_C_CREATE_STATIC_LIBRARY": "%s", "CMAKE_CXX_CREATE_STATIC_LIBRARY": "%s"}\n' "$archive" "$archive"
+  else
+    for tool in ar ranlib; do
+      if [[ -x "$bin/llvm-$tool$exe" ]]; then
+        printf '%s=%s\n' "${tool^^}" "$bin/llvm-$tool$exe"
+      fi
+    done
+    printf 'PATH=+(path)%s\n' "$bin"
+  fi
 }
 
-profile_matches_compiler() {
-  local name="$1" family="$2" major="$3" output line in_settings="false" seen="false" compiler="" version=""
-  output="$(conan profile show -pr:b "$name" -pr:h "$name" 2>/dev/null)" || return 1
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="$(trim "${line%$'\r'}")"
-    if [[ "$line" == '[settings]' ]]; then
-      [[ "$seen" == "false" ]] || break
-      seen="true"
-      in_settings="true"
-    elif [[ "$line" == '['* ]]; then
-      in_settings="false"
-    elif [[ "$in_settings" == "true" ]]; then
-      case "$line" in
-      compiler=*) compiler="$(trim "${line#*=}")" ;;
-      compiler.version=*) version="$(trim "${line#*=}")" ;;
-      esac
+write_target_profile() (
+  local home temporary
+  home="$(conan config home)"
+  home="${home%$'\r'}"
+  home="${home//\\//}"
+  mkdir -p "$home/profiles"
+  temporary="$(mktemp "$home/profiles/.cb.XXXXXXXX")"
+  trap 'rm -f -- "$temporary"' EXIT
+  {
+    if [[ -n "$TARGET_TRIPLE" && "$build" == "$host" ]]; then
+      printf '%s\n' '{% if context == "build" %}'
+      render_target_profile ""
+      printf '%s\n' '{% else %}'
     fi
-  done <<< "$output"
-  [[ "$compiler" == "$family" && "${version%%.*}" == "$major" ]]
-}
+    render_target_profile "$TARGET_TRIPLE"
+    if [[ -n "$TARGET_TRIPLE" && "$build" == "$host" ]]; then
+      printf '%s\n' '{% endif %}'
+    fi
+  } > "$temporary"
+  mv "$temporary" "$home/profiles/$host"
+  log_info "Generated Conan profile: $host"
+  [[ "$build" == "$host" ]] || log_info "Build profile left unchanged: $build"
+)
 
 generate_conan_profile() {
+  local name="" build host path line entry directory cpp_directory separator=":"
   if msvc_enabled; then
     log_err "Automatic Conan profile generation does not support MSVC; use the default profile or set [conan] build/host"
     return 1
   fi
-  configured_compiler_info || return 1
-  local name="" build host path line entry directory cpp_directory separator=":"
-  build="$(trim "$CONAN_BUILD")"
-  host="$(trim "$CONAN_HOST")"
-  name="$host"
-  [[ -n "$name" ]] || name="$build"
-  [[ -n "$name" ]] || name="$(compiler_profile_name)" || return 1
-  if [[ ! "$name" =~ ^[A-Za-z0-9_.+-]+$ ]]; then
-    log_err "Profile name may only contain letters, digits, '.', '_', '+' or '-'"
+  if [[ -z "$CONFIG_COMPILER" ]]; then
+    log_err "Set [compiler] compiler before generating a Conan profile"
     return 1
+  fi
+  conan_profile_names true || return 1
+  if [[ "$OS_TYPE" == windows && "${build,,}" == "${host,,}" ]]; then
+    build="$host"
+  fi
+  name="$host"
+  if [[ ! "$name" =~ ^[A-Za-z0-9_.+-]+$ || "$name" == "." || "$name" == ".." ]]; then
+    log_err "Invalid Conan profile name: $name"
+    return 1
+  fi
+  if use_target_profile; then
+    write_target_profile
+    return
   fi
   compiler_profile_buildenv || return 1
   CC="$C_COMPILER" CXX="$CXX_COMPILER" PATH="${CMAKE_RUN_PATH_PREFIX}${CMAKE_RUN_PATH_PREFIX:+:}$PATH" \
     conan profile detect --name "$name" --force
   path="$(conan profile path "$name")"
-  if ! profile_matches_compiler "$name" "$COMPILER_FAMILY" "$COMPILER_MAJOR"; then
-    log_err "Detected profile $name does not match $COMPILER_FAMILY $COMPILER_MAJOR; inspect $path"
-    return 1
-  fi
   directory="$(dirname "$C_COMPILER")"
   cpp_directory="$(dirname "$CXX_COMPILER")"
   [[ "$OS_TYPE" != "windows" ]] || separator=";"
@@ -1563,47 +1686,19 @@ generate_conan_profile() {
 prepare_conan_profiles() {
   [[ "$CONAN_ENABLE" == "true" ]] || return 0
   [[ -f "$SOURCE_DIR/conanfile.txt" || -f "$SOURCE_DIR/conanfile.py" ]] || return 0
-  local build host auto_build="false" auto_host="false" executables="" selected=""
+  local build host auto_build="false" auto_host="false"
   build="$(trim "$CONAN_BUILD")"
   host="$(trim "$CONAN_HOST")"
   [[ -n "$build" ]] || auto_build="true"
   [[ -n "$host" ]] || auto_host="true"
   if [[ -n "$CONFIG_COMPILER" ]] && ! msvc_enabled; then
-    configured_compiler_info || return 1
-    executables="$COMPILER_EXECUTABLES"
-    if [[ "$auto_build" == "true" || "$auto_host" == "true" ]]; then
-      selected="$host"
-      [[ -n "$selected" ]] || selected="$build"
-      [[ -n "$selected" ]] || selected="$(compiler_profile_name)" || return 1
-      log_info "Conan profile selection: $selected ([compiler] compiler = $CONFIG_COMPILER, $COMPILER_FAMILY $COMPILER_MAJOR)"
-      [[ -n "$build" ]] || build="$selected"
-      [[ -n "$host" ]] || host="$selected"
-    fi
-    # Explicit names are checked the same way: existence plus compiler family and major version.
-    local context profile name_list
-    name_list="$(conan profile list | tr -d '\r')"
-    for context in build host; do
-      profile="${!context}"
-      [[ -n "$profile" ]] || continue
-      if ! grep -Fxq -- "$profile" <<< "$name_list"; then
-        log_err "No Conan profile named $profile for $context; run --conan-profile first or set [conan] build/host"
-        return 1
-      fi
-      if ! profile_matches_compiler "$profile" "$COMPILER_FAMILY" "$COMPILER_MAJOR"; then
-        log_err "Conan profile $profile does not match $COMPILER_FAMILY $COMPILER_MAJOR or cannot be loaded; run --conan-profile to regenerate it"
-        return 1
-      fi
-    done
+    conan_profile_names || return 1
   fi
   CONAN_PROFILE_ARGS=()
   [[ -z "$build" ]] || CONAN_PROFILE_ARGS+=(--profile:build "$build")
   [[ -z "$host" ]] || CONAN_PROFILE_ARGS+=(--profile:host "$host")
   log_info "Conan config: $(display_path "$CONFIG_FILE") (script: $(display_path "$SCRIPT_DIR/cb.sh"))"
-  local profile_output build_source="configured" host_source="configured"
-  if ! profile_output="$(conan profile show "${CONAN_PROFILE_ARGS[@]}" 2>&1)"; then
-    log_err "$profile_output"
-    return 1
-  fi
+  local build_source="configured" host_source="configured"
   if [[ "$auto_build" == "true" ]]; then
     build_source="default"
     [[ -z "$build" ]] || build_source="auto"
@@ -1636,6 +1731,8 @@ run_conan_install() {
   fi
   cmd=(conan install "$source_dir" -s "build_type=$BUILD_TYPE" --output-folder "$build_dir" --build=missing)
 
+  local generator_conf="tools.cmake.cmaketoolchain:generator=$GENERATOR"
+  cmd+=(-c:h "$generator_conf" -c:b "$generator_conf")
   cmd+=("${CONAN_PROFILE_ARGS[@]}")
 
   if [[ -f "$conan_file_txt" ]]; then
@@ -1746,6 +1843,29 @@ get_custom_toolchain_file() {
   cmake_path "$custom_file"
 }
 
+write_compiler_toolchain() {
+  local triple="$1"
+  if [[ -n "$triple" ]]; then
+    if [[ -n "$TARGET_SYSTEM" ]]; then
+      printf 'set(CMAKE_SYSTEM_NAME %s)\n' "$TARGET_SYSTEM"
+    fi
+    printf 'set(CMAKE_SYSTEM_PROCESSOR %s)\n' "${triple%%-*}"
+  fi
+  if [[ "$COMPILER_TYPE" == zig ]]; then
+    local target_args="${triple:+ -target $triple}"
+    printf 'set(CMAKE_C_COMPILER_ARG1 "cc%s")\n' "$target_args"
+    printf 'set(CMAKE_CXX_COMPILER_ARG1 "c++%s")\n' "$target_args"
+    local zig lang
+    zig="$(cmake_path "$C_COMPILER")"
+    for lang in C CXX; do
+      printf 'set(CMAKE_%s_CREATE_STATIC_LIBRARY [=["%s" ar rcs <TARGET> <LINK_FLAGS> <OBJECTS>]=])\n' "$lang" "$zig"
+    done
+  elif [[ -n "$triple" ]]; then
+    printf 'set(CMAKE_C_COMPILER_TARGET %s)\n' "$triple"
+    printf 'set(CMAKE_CXX_COMPILER_TARGET %s)\n' "$triple"
+  fi
+}
+
 write_cbuild_toolchain() {
   local vcpkg_toolchain_file="$1"
   local conan_toolchain_file="$2"
@@ -1756,6 +1876,7 @@ write_cbuild_toolchain() {
     printf '%s\n' '# Generated by cbuild. Do not edit.'
     printf '%s\n' '# Edit the configured [toolchain] custom_file instead.'
     printf '\n'
+    write_compiler_toolchain "$TARGET_TRIPLE"
     if [[ -n "$custom_toolchain_file" ]]; then
       printf '%s\n' '# User settings must be visible before vcpkg is initialized.'
       printf 'include("%s")\n\n' "$custom_toolchain_file"
@@ -1807,6 +1928,7 @@ reset_cmake_cache_for_toolchain_change() {
 }
 
 prepare_cmake_toolchain() {
+  configure_cmake_target_system
   local conan_toolchain_file=""
   local vcpkg_toolchain_file=""
   local custom_toolchain_file=""
@@ -1827,7 +1949,7 @@ prepare_cmake_toolchain() {
   fi
   custom_toolchain_file="$(get_custom_toolchain_file)" || exit 1
 
-  if [[ -n "$vcpkg_toolchain_file" || -n "$custom_toolchain_file" ]]; then
+  if [[ "$COMPILER_TYPE" == zig || -n "$TARGET_TRIPLE" || -n "$vcpkg_toolchain_file" || -n "$custom_toolchain_file" ]]; then
     write_cbuild_toolchain "$vcpkg_toolchain_file" "$conan_toolchain_file" "$custom_toolchain_file"
   else
     CMAKE_TOOLCHAIN_FILE="$conan_toolchain_file"
@@ -1996,6 +2118,7 @@ main() {
   GENERATOR="$(resolve_generator "$GENERATOR")"
   prepare_cmake_compiler_env
   COMPILER_TYPE="$(get_compiler_type)"
+  validate_target_triple
 
   parse_args "$@"
 
