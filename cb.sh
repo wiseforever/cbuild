@@ -15,6 +15,8 @@ BUILD_TYPE="Release"
 SOURCE_DIR="."
 GENERATOR="Ninja"
 PARALLEL_JOBS_RAW="auto"
+cmake_major=""
+cmake_minor=""
 
 C_COMPILER=""
 CXX_COMPILER=""
@@ -65,8 +67,8 @@ SHOULD_CLEAN="false"
 SHOULD_LIST_EXECS="false"
 EXIT_AFTER_TYPE_CHANGE="false"
 
-OS_TYPE="$(uname -s | tr '[:upper:]' '[:lower:]')"
-case "$OS_TYPE" in
+OS_TYPE="${OSTYPE:-$(uname -s)}"
+case "${OS_TYPE,,}" in
 linux*) OS_TYPE="linux" ;;
 darwin*) OS_TYPE="darwin" ;;
 msys*|mingw*|cygwin*) OS_TYPE="windows" ;;
@@ -146,15 +148,17 @@ trim() {
   local s="$1"
   s="${s#"${s%%[![:space:]]*}"}"
   s="${s%"${s##*[![:space:]]}"}"
-  printf '%s' "$s"
+  if [[ -n "${2:-}" ]]; then
+    printf -v "$2" '%s' "$s"
+  else
+    printf '%s' "$s"
+  fi
 }
 
 to_bool() {
-  local v
-  v="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  case "$v" in
-  1|true|yes|on) printf 'true' ;;
-  *) printf 'false' ;;
+  case "${1,,}" in
+  1|true|yes|on) printf -v "$2" true ;;
+  *) printf -v "$2" false ;;
   esac
 }
 
@@ -167,7 +171,7 @@ normalize_path() {
   # Normalize absolute paths lexically: do not resolve symlinks and do not
   # require the path to exist. Standalone relative prefixes such as ./ and ../
   # are returned unchanged.
-  local path="$1" prefix="" rest component joined
+  local path="$1" prefix="" rest component
   local -a parts=() components=()
 
   if [[ "$path" =~ ^[A-Za-z]:[\\/] ]]; then
@@ -178,8 +182,8 @@ normalize_path() {
     prefix="/"
     rest="${path#/}"
   else
-    printf '%s' "$path"
-    return
+    prefix="$path"
+    rest=""
   fi
 
   IFS='/' read -r -a components <<< "$rest"
@@ -198,55 +202,24 @@ normalize_path() {
     esac
   done
 
-  joined="$(IFS=/; printf '%s' "${parts[*]}")"
-  if [[ -n "$joined" ]]; then
-    printf '%s%s' "$prefix" "$joined"
+  local IFS=/
+  if [[ -n "${2:-}" ]]; then
+    printf -v "$2" '%s%s' "$prefix" "${parts[*]}"
   else
-    printf '%s' "$prefix"
+    printf '%s%s' "$prefix" "${parts[*]}"
   fi
 }
 
 resolve_config_path() {
   local value
-  value="$(trim "$1")"
+  trim "$1" value
   [[ -n "$value" ]] || return 0
 
   if [[ "$value" == /* ]] || is_windows_abs_path "$value"; then
     normalize_path "$value"
   else
-    normalize_path "$(cd "$(dirname "$CONFIG_FILE")" && pwd -P)/$value"
+    normalize_path "$(cd "${CONFIG_FILE%/*}/" && pwd -P)/$value"
   fi
-}
-
-ini_get() {
-  local section="$1" key="$2" default="${3:-}" in_section="false"
-  local line sec lhs rhs
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%$'\r'}"
-    [[ -z "$line" ]] && continue
-    [[ "$line" =~ ^[[:space:]]*[#\;] ]] && continue
-    if [[ "$line" =~ ^[[:space:]]*\[(.*)\][[:space:]]*$ ]]; then
-      sec="$(trim "${BASH_REMATCH[1]}")"
-      if [[ "${sec,,}" == "${section,,}" ]]; then
-        in_section="true"
-      else
-        in_section="false"
-      fi
-      continue
-    fi
-    [[ "$in_section" != "true" ]] && continue
-    [[ "$line" != *"="* ]] && continue
-    lhs="$(trim "${line%%=*}")"
-    rhs="$(trim "${line#*=}")"
-    rhs="${rhs%%#*}"
-    rhs="${rhs%%;*}"
-    rhs="$(trim "$rhs")"
-    if [[ "${lhs,,}" == "${key,,}" ]]; then
-      printf '%s' "$rhs"
-      return 0
-    fi
-  done < "$CONFIG_FILE"
-  printf '%s' "$default"
 }
 
 load_config() {
@@ -255,38 +228,60 @@ load_config() {
     exit 1
   fi
 
-  BUILD_TYPE="$(ini_get build build_type Release)"
-  SOURCE_DIR="$(resolve_config_path "$(ini_get build source_dir .)")"
-  GENERATOR="$(ini_get build generator Ninja)"
-  PARALLEL_JOBS_RAW="$(ini_get build parallel_jobs auto)"
-  OUTPUT_DIR="$(ini_get build output_dir "")"
-  OUTPUT_DIR_USE_SUBDIR="$(to_bool "$(ini_get build output_dir_use_subdir true)")"
-  SUBDIR_USE_COMPILER="$(to_bool "$(ini_get build subdir_use_compiler false)")"
+  # Parse once in this shell. Preserve the first value, including empty values.
+  local -A settings=()
+  local line section="" key value
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "$line" ]] && continue
+    [[ "$line" =~ ^[[:space:]]*[#\;] ]] && continue
+    if [[ "$line" =~ ^[[:space:]]*\[(.*)\][[:space:]]*$ ]]; then
+      trim "${BASH_REMATCH[1]}" section
+      section="${section,,}"
+      continue
+    fi
+    [[ "$section" =~ ^[a-z0-9_]+$ && "$line" == *=* ]] || continue
+    trim "${line%%=*}" key
+    [[ "$key" =~ ^[a-zA-Z0-9_]+$ ]] || continue
+    key="$section.${key,,}"
+    [[ -z "${settings[$key]+set}" ]] || continue
+    value="${line#*=}"
+    trim "${value%%[#;]*}" value
+    settings[$key]="$value"
+  done < "$CONFIG_FILE"
+
+  BUILD_TYPE="${settings[build.build_type]-Release}"
+  SOURCE_DIR="$(resolve_config_path "${settings[build.source_dir]-.}")"
+  GENERATOR="${settings[build.generator]-Ninja}"
+  PARALLEL_JOBS_RAW="${settings[build.parallel_jobs]-auto}"
+  OUTPUT_DIR="${settings[build.output_dir]-}"
+  to_bool "${settings[build.output_dir_use_subdir]-true}" OUTPUT_DIR_USE_SUBDIR
+  to_bool "${settings[build.subdir_use_compiler]-false}" SUBDIR_USE_COMPILER
 
   local unsupported_key
   for unsupported_key in c_compiler cpp_compiler; do
-    if [[ "$(ini_get compiler "$unsupported_key" __cbuild_absent_key__)" != __cbuild_absent_key__ ]]; then
+    if [[ -n "${settings[compiler.$unsupported_key]+set}" ]]; then
       log_err "Unsupported [compiler] options: c_compiler/cpp_compiler; configure compiler = gcc, gcc-9, clang or a toolchain driver path"
       exit 1
     fi
   done
-  CONFIG_COMPILER="$(trim "$(ini_get compiler compiler "")")"
+  CONFIG_COMPILER="${settings[compiler.compiler]-}"
   CONFIG_C_COMPILER=""
   CONFIG_CXX_COMPILER=""
   C_COMPILER=""
   CXX_COMPILER=""
-  CONAN_ENABLE="$(to_bool "$(ini_get conan enable false)")"
-  CONAN_BUILD="$(ini_get conan build "")"
-  CONAN_HOST="$(ini_get conan host "")"
-  VCPKG_ENABLE="$(to_bool "$(ini_get vcpkg enable false)")"
-  VCPKG_ROOT="$(trim "$(ini_get vcpkg root "")")"
-  VCPKG_TOOLCHAIN_FILE="$(trim "$(ini_get vcpkg toolchain_file "")")"
-  VCPKG_TRIPLET="$(trim "$(ini_get vcpkg triplet "")")"
-  CBUILD_CUSTOM_TOOLCHAIN_FILE="$(trim "$(ini_get toolchain custom_file "")")"
+  to_bool "${settings[conan.enable]-false}" CONAN_ENABLE
+  CONAN_BUILD="${settings[conan.build]-}"
+  CONAN_HOST="${settings[conan.host]-}"
+  to_bool "${settings[vcpkg.enable]-false}" VCPKG_ENABLE
+  VCPKG_ROOT="${settings[vcpkg.root]-}"
+  VCPKG_TOOLCHAIN_FILE="${settings[vcpkg.toolchain_file]-}"
+  VCPKG_TRIPLET="${settings[vcpkg.triplet]-}"
+  CBUILD_CUSTOM_TOOLCHAIN_FILE="${settings[toolchain.custom_file]-}"
 
-  MSVC_ENABLE="$(to_bool "$(ini_get msvc enable false)")"
-  MSVC_ENV_SCRIPT="$(ini_get msvc msvc_env_script "")"
-  HOST_ARCH="$(ini_get msvc host_arch x64)"
+  to_bool "${settings[msvc.enable]-false}" MSVC_ENABLE
+  MSVC_ENV_SCRIPT="${settings[msvc.msvc_env_script]-}"
+  HOST_ARCH="${settings[msvc.host_arch]-x64}"
 
   case "$OS_TYPE" in
   windows)
@@ -824,22 +819,179 @@ update_clangd_config() {
   fi
 }
 
+detect_cmake_version() {
+  local version
+  version="$(cmake --version 2>/dev/null)" || version=""
+  cmake_major=0
+  cmake_minor=0
+  if [[ "$version" =~ ([0-9]+)\.([0-9]+) ]]; then
+    cmake_major="${BASH_REMATCH[1]}"
+    cmake_minor="${BASH_REMATCH[2]}"
+  fi
+}
+
+supports_file_api() {
+  (( cmake_major > 3 || (cmake_major == 3 && cmake_minor >= 19) ))
+}
+
+# Keep the installed script self-contained. CMake 3.19+ can read JSON directly.
+file_api_targets() (
+  local reader index build_dir="$BUILD_DIR"
+  # Standalone queries let cmake -P enforce the minimum version in one call.
+  if [[ -n "$cmake_major" ]] && ! supports_file_api; then return 1; fi
+  # Quote the directory separately so brackets in its name stay literal.
+  local -a indexes=("$BUILD_DIR"/.cmake/api/v1/reply/index-*.json)
+  (( ${#indexes[@]} )) || return 1
+  index="${indexes[${#indexes[@]}-1]}"
+  [[ -f "$index" ]] || return 1
+  # Keep the caller's working directory so relative PATH entries resolve consistently.
+  if [[ "$OS_TYPE" == windows && "$build_dir" == /* ]]; then
+    build_dir="$(msvc_path "$build_dir")" || return 1
+  fi
+  reader="$(mktemp "${TMPDIR:-/tmp}/cb_api_XXXXXXXX")" || return 1
+  trap 'rm -f "$reader" "$reader.out"' EXIT
+  cat > "$reader" <<'CMAKE'
+cmake_minimum_required(VERSION 3.19)
+set(reply "${build_dir}/.cmake/api/v1/reply")
+file(READ "${reply}/${index}" data)
+string(JSON model GET "${data}" reply codemodel-v2 jsonFile)
+file(READ "${reply}/${model}" data)
+string(JSON count LENGTH "${data}" configurations)
+math(EXPR last "${count} - 1")
+foreach(i RANGE ${last})
+  string(JSON name GET "${data}" configurations ${i} name)
+  if(name STREQUAL config OR (count EQUAL 1 AND name STREQUAL ""))
+    string(JSON targets GET "${data}" configurations ${i} targets)
+    break()
+  endif()
+endforeach()
+string(JSON count LENGTH "${targets}")
+# Parsing the entire array with string(JSON) for each index is quadratic.
+# Split flat codemodel references once, still decoding each object with CMake.
+string(REGEX MATCHALL "[{][^{}]*[}]" refs "${targets}")
+list(LENGTH refs ref_count)
+if(NOT ref_count EQUAL count OR targets MATCHES "[{][^{}]*[{]")
+  set(refs "")
+  while(count GREATER 0)
+    math(EXPR count "${count} - 1")
+    string(JSON ref GET "${targets}" ${count})
+    list(PREPEND refs "${ref}")
+  endwhile()
+endif()
+set(executables "")
+foreach(ref IN LISTS refs)
+  if(NOT requested STREQUAL "" AND NOT default_only)
+    string(JSON ref_name GET "${ref}" name)
+    if(NOT ref_name STREQUAL requested)
+      continue()
+    endif()
+  endif()
+  string(JSON filename GET "${ref}" jsonFile)
+  file(READ "${reply}/${filename}" target)
+  string(JSON type GET "${target}" type)
+  string(JSON name GET "${target}" name)
+  if(DEFINED ref_name AND NOT name STREQUAL ref_name)
+    message(FATAL_ERROR "Mismatched File API target")
+  endif()
+  string(JSON id GET "${target}" id)
+  if(type STREQUAL "EXECUTABLE")
+    string(JSON path GET "${target}" artifacts 0 path)
+    if(path STREQUAL "")
+      message(FATAL_ERROR "Missing executable path")
+    endif()
+    set("row_${id}" "${name}\t${path}\n")
+    list(APPEND executables "${id}")
+  elseif(name STREQUAL "ALL_BUILD" AND type STREQUAL "UTILITY")
+    set(root "${id}")
+  endif()
+  if(DEFINED ref_name)
+    break()
+  endif()
+  if(default_only)
+    string(JSON n ERROR_VARIABLE error LENGTH "${target}" dependencies)
+    while(n GREATER 0)
+      math(EXPR n "${n} - 1")
+      string(JSON dep GET "${target}" dependencies ${n} id)
+      list(APPEND "deps_${id}" "${dep}")
+    endwhile()
+  endif()
+endforeach()
+set(mode api)
+if(default_only AND DEFINED root)
+  set(queue "${root}")
+  while(queue)
+    list(POP_BACK queue id)
+    if(NOT DEFINED "included_${id}")
+      set("included_${id}" TRUE)
+      list(APPEND queue ${deps_${id}})
+    endif()
+  endwhile()
+elseif(default_only AND (EXISTS "${build_dir}/build.ninja" OR EXISTS "${build_dir}/CMakeFiles/Makefile2"))
+  set(mode rules)
+endif()
+set(rows "${mode}\n")
+foreach(id IN LISTS executables)
+  if(NOT default_only OR NOT DEFINED root OR DEFINED "included_${id}")
+    string(APPEND rows "${row_${id}}")
+  endif()
+endforeach()
+file(WRITE "${CMAKE_SCRIPT_MODE_FILE}.out" "${rows}")
+CMAKE
+  cmake "-Dbuild_dir=$build_dir" "-Dindex=${index##*/}" "-Dconfig=$BUILD_TYPE" "-Ddefault_only=$1" \
+    "-Drequested=${2:-}" -P "$reader" 2>/dev/null || return 1
+  tr -d '\r' < "$reader.out"
+)
+
+exec_targets() {
+  local target="${1:-}" default_only="${2:-0}" rows mode name path normalized
+  if ! rows="$(file_api_targets "$default_only" "$target")"; then
+    rule_targets "$target" "$default_only"
+    return
+  fi
+  local -A paths=()
+  {
+    read -r mode
+    while IFS=$'\t' read -r name path; do
+      [[ -n "$name" && ( -z "$target" || "$target" == "$name" ) ]] || continue
+      if [[ "$path" != /* ]] && ! is_windows_abs_path "$path"; then path="$BUILD_DIR/$path"; fi
+      normalize_path "$path" normalized
+      if [[ "$mode" == rules ]]; then
+        paths["$name"]="$normalized"
+      else
+        printf '%s\t%s\n' "$name" "$normalized"
+      fi
+    done
+  } <<< "$rows"
+  if [[ "$mode" == rules ]]; then
+    # The codemodel omits the native all target. Keep its membership and order.
+    while IFS=$'\t' read -r name path; do
+      [[ -n "${paths[$name]:-}" ]] || continue
+      printf '%s\t%s\n' "$name" "${paths[$name]}"
+      unset 'paths[$name]'
+    done < <(rule_targets "" 1)
+  fi
+}
+
 # Read generated rules in build order. Keep target names separate from
 # filenames: Ninja encodes punctuation in rule IDs and OUTPUT_NAME can differ.
-exec_targets() {
-  local rules mode name path
+rule_targets() {
+  local rules mode name path normalized
+  local -a extra_rules=()
   if [[ -f "$BUILD_DIR/build.ninja" ]]; then
     mode=ninja
     rules=build.ninja
     if [[ -f "$BUILD_DIR/CMakeFiles/impl-$BUILD_TYPE.ninja" ]]; then
       rules="CMakeFiles/impl-$BUILD_TYPE.ninja"
+      if [[ "${2:-0}" == 1 && -f "$BUILD_DIR/CMakeFiles/common.ninja" ]]; then
+        extra_rules+=(CMakeFiles/common.ninja)
+      fi
     fi
   elif [[ -f "$BUILD_DIR/CMakeFiles/Makefile2" ]]; then
     mode=make
     rules=CMakeFiles/Makefile2
   else
     if [[ -f "$BUILD_DIR/CMakeCache.txt" ]]; then
-      log_warn "Executable lookup requires Ninja or Makefiles build rules."
+      log_warn "No usable File API reply or Ninja/Makefiles rules. Run -g again."
     else
       log_warn "Build directory is not configured. Run -g first."
     fi
@@ -851,7 +1003,8 @@ exec_targets() {
     if [[ "$path" != /* ]] && ! is_windows_abs_path "$path"; then
       path="$BUILD_DIR/$path"
     fi
-    printf '%s\t%s\n' "$name" "$(normalize_path "$path")"
+    normalize_path "$path" normalized
+    printf '%s\t%s\n' "$name" "$normalized"
   done < <(
     cd "$BUILD_DIR" || exit 1
     awk -v mode="$mode" -v target="${1:-}" -v default_only="${2:-0}" -v config="$BUILD_TYPE" '
@@ -947,7 +1100,7 @@ exec_targets() {
         for (i = 1; i <= count; i++)
           if (!default_only || included[keys[i]]) print names[i] "\t" paths[i]
       }
-    ' "$rules"
+    ' "$rules" "${extra_rules[@]}"
   )
 }
 
@@ -959,17 +1112,46 @@ get_exec_path() {
   printf '%s' "$path"
 }
 
+# Convert display paths in one cygpath process. Keep original paths for file
+# checks and workspace-relative launch.json updates.
+print_execs() {
+  local mode="$1" name path i
+  local -a names=() paths=() converted=()
+  while IFS=$'\t' read -r name path; do
+    [[ -n "$path" ]] || continue
+    if [[ "$mode" == build ]]; then
+      [[ -f "$path" ]] || continue
+      if (( ${#paths[@]} == 0 )) && has_vscode_launch; then
+        update_vscode_launch "$path"
+      fi
+    fi
+    names+=("$name")
+    paths+=("$path")
+  done
+  (( ${#paths[@]} )) || return 0
+
+  if [[ "$OS_TYPE" == windows ]] && command -v cygpath >/dev/null 2>&1; then
+    mapfile -t converted < <(printf '%s\n' "${paths[@]}" | cygpath -m -f -)
+    if (( ${#converted[@]} == ${#paths[@]} )); then paths=("${converted[@]}"); fi
+  fi
+  for i in "${!paths[@]}"; do
+    if [[ "$mode" == build ]]; then
+      log_info "exec: ${paths[i]}"
+    else
+      printf '  - %s -> %s\n' "${names[i]}" "${paths[i]}"
+    fi
+  done
+}
+
 list_execs() {
-  local rows name path
+  local rows
   rows="$(exec_targets)" || return 1
   if [[ -z "$rows" ]]; then
     log_warn "No executable targets found"
     return 1
   fi
   log_info "Available executable targets:"
-  while IFS=$'\t' read -r name path; do
-    printf '  - %s -> %s\n' "$name" "$(display_path "$path")"
-  done <<< "$rows"
+  print_execs list <<< "$rows"
 }
 
 update_vscode_launch() {
@@ -1664,6 +1846,12 @@ detect_toolchain_file() {
 }
 
 run_cmake_configure() {
+  detect_cmake_version
+  if supports_file_api; then
+    local query="$BUILD_DIR/.cmake/api/v1/query"
+    mkdir -p "$query"
+    : >> "$query/codemodel-v2"
+  fi
   if msvc_enabled; then
     local cmake_cmd source_dir build_dir
     source_dir="$(msvc_path "$SOURCE_DIR")"
@@ -1697,11 +1885,9 @@ run_cmake_configure() {
 }
 
 run_cmake_build() {
+  detect_cmake_version
+  set_parallel_jobs
   # CMake --build -j flag requires CMake >= 3.12, use -- separator for older versions
-  local cmake_ver cmake_major cmake_minor
-  cmake_ver="$(cmake --version | head -1 | grep -oE '[0-9]+\.[0-9]+' | head -1)"
-  cmake_major="${cmake_ver%.*}"
-  cmake_minor="${cmake_ver#*.}"
 
   local build_dir="$BUILD_DIR"
   if msvc_enabled; then build_dir="$(msvc_path "$BUILD_DIR")"; fi
@@ -1808,7 +1994,6 @@ main() {
 
   load_config
   GENERATOR="$(resolve_generator "$GENERATOR")"
-  set_parallel_jobs
   prepare_cmake_compiler_env
   COMPILER_TYPE="$(get_compiler_type)"
 
@@ -1856,16 +2041,11 @@ main() {
     fi
     run_cmake_build
 
-    local exe_path name target="$BUILD_TARGET" first=true default_only=0
-    if [[ -z "$target" || "$target" == all ]]; then target=""; default_only=1; fi
-    while IFS=$'\t' read -r name exe_path; do
-      [[ -f "$exe_path" ]] || continue
-      if [[ "$first" == true ]] && has_vscode_launch; then
-        update_vscode_launch "$exe_path"
-      fi
-      first=false
-      log_info "exec: $(display_path "$exe_path")"
-    done < <(exec_targets "$target" "$default_only")
+    local target="$BUILD_TARGET" default_only=0
+    if [[ -z "$target" || "$target" == all || ( "$target" == ALL_BUILD && "$GENERATOR" == "Visual Studio "* ) ]]; then
+      target=""; default_only=1
+    fi
+    print_execs build < <(exec_targets "$target" "$default_only")
     update_cpp_properties
     update_clangd_config
     exit 0

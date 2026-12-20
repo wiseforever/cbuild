@@ -353,19 +353,76 @@ def _make_targets(filename):
     return targets, groups
 
 
-def exec_targets(target_name=None, default_only=False):
-    """Return (CMake target, executable path) pairs in generated rule order."""
+def _file_api_targets(default_only, target_name=None):
+    reply = os.path.join(BUILD_DIR, ".cmake", "api", "v1", "reply")
+
+    def read(filename):
+        if not filename.endswith(".json") or os.path.basename(filename) != filename:
+            raise ValueError("Invalid File API filename")
+        with open(os.path.join(reply, filename), encoding="utf-8") as f:
+            return json.load(f)
+
+    index = read(max(f for f in os.listdir(reply) if f.startswith("index-") and f.endswith(".json")))
+    model = read(index["reply"]["codemodel-v2"]["jsonFile"])
+    configs = model["configurations"]
+    config = next(c for c in configs if c["name"] == BUILD_TYPE or (len(configs) == 1 and not c["name"]))
+    paths, dependencies = {}, {}
+    root = None
+    for ref in config["targets"]:
+        if target_name and ref["name"] != target_name:
+            continue
+        target = read(ref["jsonFile"])
+        name = target["name"]
+        if target_name and name != target_name:
+            raise ValueError("Mismatched File API target")
+        if name == "ALL_BUILD" and target["type"] == "UTILITY":
+            root = target["id"]
+        if default_only:
+            dependencies[target["id"]] = [dep["id"] for dep in target.get("dependencies", [])]
+        if target["type"] == "EXECUTABLE":
+            path = target["artifacts"][0]["path"]
+            if not isinstance(path, str) or not path:
+                raise ValueError("Invalid executable artifact")
+            paths[name] = (path, target["id"])
+        if target_name:
+            break
+
+    if default_only and root:
+        included = _reachable(dependencies, root)
+        return [(name, path) for name, (path, key) in paths.items() if key in included]
+    if default_only and (os.path.isfile(os.path.join(BUILD_DIR, "build.ninja")) or
+                         os.path.isfile(os.path.join(BUILD_DIR, "CMakeFiles", "Makefile2"))):
+        # The codemodel omits the native all target. Preserve its order and membership.
+        names = dict.fromkeys(name for name, _ in _rule_targets(True))
+        return [(name, paths[name][0]) for name in names if name in paths]
+    return [(name, path) for name, (path, _) in paths.items()]
+
+
+def _reachable(groups, root):
+    included, pending = set(), [root]
+    while pending:
+        key = pending.pop()
+        if key not in included:
+            included.add(key)
+            pending.extend(groups.get(key, []))
+    return included
+
+
+def _rule_targets(default_only):
     ninja = os.path.join(BUILD_DIR, "build.ninja")
     multi = os.path.join(BUILD_DIR, "CMakeFiles", f"impl-{BUILD_TYPE}.ninja")
     make = os.path.join(BUILD_DIR, "CMakeFiles", "Makefile2")
     try:
         if os.path.isfile(ninja):
             targets, groups = _ninja_targets(multi if os.path.isfile(multi) else ninja, default_only)
+            common = os.path.join(BUILD_DIR, "CMakeFiles", "common.ninja")
+            if default_only and os.path.isfile(multi) and os.path.isfile(common):
+                groups.update(_ninja_targets(common, True)[1])
         elif os.path.isfile(make):
             targets, groups = _make_targets(make)
         else:
             if os.path.isfile(os.path.join(BUILD_DIR, "CMakeCache.txt")):
-                log.warning("Executable lookup requires Ninja or Makefiles build rules.")
+                log.warning("No usable File API reply or Ninja/Makefiles rules. Run -g again.")
             else:
                 log.warning("Build directory is not configured. Run -g first.")
             return []
@@ -374,18 +431,23 @@ def exec_targets(target_name=None, default_only=False):
         return []
 
     root = "all" if "all" in groups else "all$:" + BUILD_TYPE
-    included = set()
-    if default_only:
-        pending = [root]
-        while pending:
-            key = pending.pop()
-            if key not in included:
-                included.add(key)
-                pending.extend(groups.get(key, []))
+    included = _reachable(groups, root) if default_only else set()
+    return [(name, path) for name, path, key in targets if not default_only or key in included]
+
+
+def exec_targets(target_name=None, default_only=False):
+    targets = None
+    if CMAKE_VERSION >= (3, 14):
+        try:
+            targets = _file_api_targets(default_only, None if default_only else target_name)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, StopIteration):
+            pass  # Old build tree, incomplete reply or unsupported configuration.
+    if targets is None:
+        targets = _rule_targets(default_only)
 
     results = []
-    for name, path, key in targets:
-        if (target_name and name != target_name) or (default_only and key not in included):
+    for name, path in targets:
+        if target_name and name != target_name:
             continue
         if not os.path.isabs(path) and not re.match(r"^[A-Za-z]:[\\/]", path):
             path = os.path.join(BUILD_DIR, path)
@@ -1456,6 +1518,11 @@ def prepare_cmake_toolchain():
 
 # -------------------- 配置 & 构建 --------------------
 def run_cmake_configure():
+    if CMAKE_VERSION >= (3, 14):
+        query = os.path.join(BUILD_DIR, ".cmake", "api", "v1", "query")
+        os.makedirs(query, exist_ok=True)
+        with open(os.path.join(query, "codemodel-v2"), "a"):
+            pass
     if MSVC_ENABLE and MSVC_ENV_SCRIPT:
         # 确保路径为反斜杠
         msvc_env = MSVC_ENV_SCRIPT.replace("/", "\\")
@@ -1576,7 +1643,8 @@ def run():
             raise RuntimeError(f"Build directory is not configured: {BUILD_DIR}; run -g/--generate first")
         run_cmake_build()
 
-        target = None if BUILD_TARGET == "all" else BUILD_TARGET
+        target = None if BUILD_TARGET == "all" or (
+            BUILD_TARGET == "ALL_BUILD" and GENERATOR.startswith("Visual Studio")) else BUILD_TARGET
         first = True
         for _, exe_path in exec_targets(target, default_only=target is None):
             if not os.path.isfile(exe_path):

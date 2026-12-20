@@ -412,11 +412,13 @@ python cb.py --list-execs
 
 每次调用只能指定一个主要操作（`--conan-profile`、`--conan`、`-g`、`-b`、`-r`、`-c` 或 `--list-execs`）。重复指定同一操作也会报错。`-t` 仍可与一个主要操作组合使用。
 
-`-b` 省略目标时由 CMake 选择生成器的默认目标。显式目标按原名传递，例如 Ninja 的 `all` 和 Visual Studio 的 `ALL_BUILD`。Visual Studio 生成器暂不支持可执行目标查询、`-r` 和自动更新调试路径。
+`-b` 省略目标时由 CMake 选择生成器的默认目标。显式目标按原名传递，例如 Ninja 的 `all` 和 Visual Studio 的 `ALL_BUILD`。
 
 `-b --target client` 和 `-r --target client` 都按 CMake 目标名匹配。即使 `OUTPUT_NAME` 把程序改名为 `server`，运行时仍使用 `-r --target client`。省略目标时，`-r` 按构建规则顺序选择默认构建范围内的首个可执行目标。`--list-execs` 也会列出可单独构建和运行的可选目标。
 
-两版脚本均支持 CMake 3.10，通过 Ninja 或 Makefiles 构建规则查询目标，无需修改 `CMakeLists.txt`。Bash 版查询目标无需 Python 或 jq。`-b` 列出默认构建范围内已生成的程序，指定目标时只显示该目标的输出。
+`cb.sh` 从 CMake 3.19 起、`cb.py` 从 CMake 3.14 起优先使用 CMake File API 查询当前配置的程序路径。升级后对已有构建目录重新执行一次 `-g` 即可生成查询结果。Visual Studio 生成器的目标查询、运行和调试路径更新需要这些结果。无需修改 `CMakeLists.txt`，Bash 版无需 Python 或 jq。
+
+两版均兼容 CMake 3.10。版本较低或查询结果缺失、无效时，回退到 Ninja 或 Makefiles 构建规则。这些规则也用于确定默认构建范围和顺序。`-b` 列出默认构建范围内已生成的程序，指定单个程序目标时只显示该目标的输出。
 
 Bash 版本参数与 Python 版本保持一致：
 

@@ -394,11 +394,13 @@ python cb.py --list-execs
 
 Use at most one action per invocation (`--conan-profile`, `--conan`, `-g`, `-b`, `-r`, `-c`, or `--list-execs`). Repeating an action also raises an error. You can combine `-t` with a single action.
 
-Use `-b` without a target to let CMake select the default for the generator. Explicit targets are passed through unchanged, including `all` for Ninja and `ALL_BUILD` for Visual Studio. Visual Studio builds do not support executable discovery, `-r`, or automatic launch path updates.
+Use `-b` without a target to let CMake select the default for the generator. Explicit targets are passed through unchanged, including `all` for Ninja and `ALL_BUILD` for Visual Studio.
 
 Both `-b --target client` and `-r --target client` use the exact CMake target name. Without a name, `-r` selects the first executable in the default build, in generated rule order. `--list-execs` also lists optional targets you can build and run by name. The `-b` summary lists existing executables in the default build. Specify a target to show only its output.
 
-Both scripts support target lookup with CMake 3.10 using generated Ninja or Makefiles rules. No changes to `CMakeLists.txt` are needed. The Bash script requires neither Python nor jq for target lookup.
+`cb.sh` prefers the CMake File API starting with CMake 3.19 and `cb.py` starting with CMake 3.14. Run `-g` once after upgrading to generate replies for existing build directories. Visual Studio generators need these replies for executable discovery, running targets, and updating launch paths. No changes to `CMakeLists.txt` are needed. Bash requires neither Python nor jq.
+
+Both scripts still support CMake 3.10. Older versions and missing or invalid replies fall back to Ninja or Makefiles rules. These rules also determine which executables participate in the default build and in what order.
 
 Bash examples:
 
