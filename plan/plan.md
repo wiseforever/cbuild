@@ -6,7 +6,7 @@
 
 | 分类 | 主题 | 状态 |
 | --- | --- | --- |
-| 安装发布 | [master/CB_VERSION 与 tag 版本化安装](install/release_versioned_install.md) | 已完成 |
+| 安装发布 | [默认版本与 Git 标签安装](install/release_versioned_install.md) | 已分离标签查询和按标签下载 |
 | VS Code | 插件代码和规划已迁至独立仓库 `cbuild-plugin-vscode`，项目模板保留在核心仓库 | 已迁移 |
 | 构建 | [clangd 编译数据库](build/clangd_compilation_database.md) | 已完成 |
 | 构建 | [编译器与构建类型配置](build/build_type_config_write.md) | 已完成 |

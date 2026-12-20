@@ -15,7 +15,8 @@ prefix_set="false"
 assume_yes="false"
 vscode_target_dir="$arg_path"
 config_target_dir="$arg_path"
-release="latest"
+release=""
+list_tags=false
 source_name="github"
 custom_base_url=""
 raw_base_url=""
@@ -78,11 +79,12 @@ trap 'exit 143' TERM
 print_help() {
     cat <<'EOF'
 Usage:
-  install.sh [--python|--bash] [--global] [--prefix <dir>] [--release <tag|latest>]
-  install.sh [--python|--bash] --simple [--release <tag|latest>]
-  install.sh --vscode [<directory>] [--release <tag|latest>]
-  install.sh --config [<directory>] [--release <tag|latest>]
-  install.sh --format [--release <tag|latest>]
+  install.sh [--python|--bash] [--global] [--prefix <dir>] [--release <tag>]
+  install.sh [--python|--bash] --simple [--release <tag>]
+  install.sh --vscode [<directory>] [--release <tag>]
+  install.sh --config [<directory>] [--release <tag>]
+  install.sh --format [--release <tag>]
+  install.sh --list-tags [--source github|gitee]
   install.sh --uninstall [--prefix <dir>] [--yes]
 
 Options:
@@ -91,7 +93,8 @@ Options:
   -s, --simple      Install to current project
   -g, --global      Install globally (default)
   --prefix <dir>    Global install directory (default: ~/.cbuild)
-  --release <tag>   Version tag such as vX.Y.Z; default: tag in source master/CB_VERSION
+  --release <tag>   Download this tag directly (including a literal latest)
+  --list-tags       List remote tags without installing anything (requires Git)
   --source <name>   Preferred tag file source: github (default) or gitee
   --base-url <url>  Custom raw URL template containing {tag}; no public fallback
   --vscode [dir]    Install only .vscode templates (default: current directory)
@@ -102,7 +105,7 @@ Options:
   -h, --help        Show this help
 
 All download modes default to the tag in the selected source's master/CB_VERSION.
-An explicit version downloads that tag directly without this lookup.
+An explicit tag skips this lookup. Downloads use curl or wget.
 cb_install.sh keeps its installation directory and variant unless overridden.
 Do not run concurrent installations/updates into the same directory.
 EOF
@@ -130,7 +133,20 @@ while (($# > 0)); do
         bash|--bash|sh|--sh) install_variant="bash"; shift ;;
         --prefix) require_value "$@"; global_install_dir="$2"; prefix_set="true"; shift 2 ;;
         --yes|-y) assume_yes="true"; shift ;;
-        --release) require_value "$@"; release="$2"; shift 2 ;;
+        --list-tags) list_tags=true; shift ;;
+        --release) [[ -n "${2:-}" ]] || fail "--release requires a tag"; release="$2"; shift 2 ;;
+        # VS Code can use a variety of shells. Keep shell metacharacters out of terminal input.
+        --release-hex)
+            [[ "${2:-}" =~ ^([0-9a-fA-F]{2})+$ ]] || fail "Invalid encoded tag"
+            encoded="$2"
+            release=""
+            while [[ -n "$encoded" ]]; do
+                [[ "${encoded:0:2}" != 00 ]] || fail "Invalid encoded tag"
+                printf -v byte '%b' "\\x${encoded:0:2}"
+                release+="$byte"
+                encoded="${encoded:2}"
+            done
+            shift 2 ;;
         --source) require_value "$@"; source_name="$2"; shift 2 ;;
         --base-url) require_value "$@"; custom_base_url="$2"; shift 2 ;;
         --version) fail "install.sh --version was removed; run cb.sh --version after installation" ;;
@@ -138,6 +154,18 @@ while (($# > 0)); do
         *) fail "Unknown option: $1" ;;
     esac
 done
+
+[[ "$source_name" == "github" || "$source_name" == "gitee" ]] || fail "--source must be github or gitee"
+if [[ "$list_tags" == true ]]; then
+    [[ -z "$custom_base_url" ]] || fail "--list-tags does not support --base-url"
+    command -v git >/dev/null 2>&1 || fail "--list-tags requires Git"
+    GIT_TERMINAL_PROMPT=0 git -C "$HOME" -c versionsort.suffix=- ls-remote --tags --refs \
+        --sort=-version:refname "https://$source_name.com/wiseforever/cbuild.git" |
+        while IFS=$'\t' read -r _ ref; do
+            printf '%s\n' "${ref#refs/tags/}"
+        done
+    exit 0
+fi
 
 # Inspect simple PATH assignments without executing the user's startup file.
 rc_has_path() {
@@ -257,7 +285,6 @@ if [[ "$mode" == "uninstall" ]]; then
     exit 0
 fi
 
-[[ "$source_name" == "github" || "$source_name" == "gitee" ]] || fail "--source must be github or gitee"
 if [[ -n "$custom_base_url" && "$custom_base_url" != *'{tag}'* ]]; then
     fail '--base-url must contain {tag}; unversioned URLs are no longer supported'
 fi
@@ -275,33 +302,43 @@ _download_one() {
     return 1
 }
 
-# Only safe, version-shaped tags are supported, not arbitrary refs or URLs.
-valid_tag() {
-    [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
-}
-
 staging_dir="$(mktemp -d "${TMPDIR:-/tmp}/cbuild-install.XXXXXX")"
-if [[ "$release" == "latest" ]]; then
-    [[ -z "$custom_base_url" ]] || fail "--base-url requires an explicit --release; latest is read from the selected source's master/CB_VERSION"
+if [[ -z "$release" ]]; then
+    [[ -z "$custom_base_url" ]] || fail "--base-url requires an explicit --release"
     case "$source_name" in
         gitee) latest_url="https://gitee.com/wiseforever/cbuild/raw/master/CB_VERSION" ;;
         *) latest_url="https://raw.githubusercontent.com/wiseforever/cbuild/master/CB_VERSION" ;;
     esac
     latest_file="$staging_dir/latest-tag"
     _download_one "$latest_url" "$latest_file" ||
-        fail "Cannot read $latest_url. Use --release vX.Y.Z or push CB_VERSION to that source."
+        fail "Cannot read $latest_url. Use --release <tag> or push CB_VERSION to that source."
     release="$(< "$latest_file")"
     release="${release%$'\r'}"
-    valid_tag "$release" || fail "Invalid CB_VERSION at $latest_url; expected one tag such as vX.Y.Z"
+    [[ "$release" =~ [^[:space:]] ]] || fail "Empty CB_VERSION at $latest_url"
 fi
-valid_tag "$release" || fail "Invalid release tag: $release (expected vX.Y.Z or vX.Y.Z-rc.1)"
 
+# Keep tag names inside the raw file URL and on one line in the manifest.
+case "/$release/" in
+    *//*|*/./*|*/../*|*[[:cntrl:]]*|*\\*) fail "Invalid tag path" ;;
+esac
+
+encode_tag() {
+    local LC_ALL=C i char
+    for ((i=0; i<${#1}; i++)); do
+        char="${1:i:1}"
+        case "$char" in
+            [a-zA-Z0-9._/-]) printf '%s' "$char" ;;
+            *) printf '%%%02X' "'$char" ;;
+        esac
+    done
+}
+tag_path="$(encode_tag "$release")"
 if [[ -n "$custom_base_url" ]]; then
-    raw_base_url="${custom_base_url//\{tag\}/$release}"
+    raw_base_url="${custom_base_url//\{tag\}/$tag_path}"
 elif [[ "$source_name" == "gitee" ]]; then
-    raw_base_url="https://gitee.com/wiseforever/cbuild/raw/$release"
+    raw_base_url="https://gitee.com/wiseforever/cbuild/raw/$tag_path"
 else
-    raw_base_url="https://raw.githubusercontent.com/wiseforever/cbuild/$release"
+    raw_base_url="https://raw.githubusercontent.com/wiseforever/cbuild/refs/tags/$tag_path"
 fi
 raw_base_url="${raw_base_url%/}"
 printf 'Selected cbuild release: %s\nTag file source: %s\n' "$release" "$raw_base_url"
@@ -326,15 +363,10 @@ esac
 for relative in "${files[@]}"; do
     download_file "$relative" "$staging_dir/$relative" ||
         fail "Failed to download $relative from $release. Existing installation/project preserved."
+    if [[ "$relative" == CB_VERSION && ! "$(< "$staging_dir/$relative")" =~ [^[:space:]] ]]; then
+        fail "Empty CB_VERSION in $release. Existing installation/project preserved."
+    fi
 done
-
-# Validate the tagged CB_VERSION before changing any existing files.
-if [[ "$mode" == "global" || "$mode" == "simple" ]]; then
-    tool_version="$(< "$staging_dir/CB_VERSION")"
-    tool_version="${tool_version%$'\r'}"
-    [[ "$tool_version" == "$release" ]] ||
-        fail "Downloaded CB_VERSION does not match $release. Existing installation/project preserved."
-fi
 
 if [[ "$mode" == "global" ]]; then
     mkdir -p "$global_install_dir"

@@ -90,7 +90,14 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | bash -s 
 
 ### 版本选择
 
-所有下载模式默认安装所选源 `master/CB_VERSION` 中记录的 tag。安装器只读取一次，随后所有文件都从该不可变 tag 下载。不需要 GitHub API、Release 附件或额外的指针分支；GitHub 与 Gitee 各自使用自己仓库的 `master/CB_VERSION`。
+安装使用 curl 或 wget，不依赖 Git。省略 `--release` 时，安装器从所选源的 `master/CB_VERSION` 读取默认标签。指定 `--release <tag>` 时，安装器直接按标签下载文件。
+
+只有查询远端标签列表时需要 Git。以下命令每行输出一个标签，不执行安装。
+
+```bash
+bash install.sh --list-tags --source github
+bash install.sh --list-tags --source gitee
+```
 
 ```bash
 # 固定版本（--global、--simple、--config、--vscode、--format 均支持）
@@ -106,12 +113,12 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | \
 ~/.cbuild/cb_install.sh --vscode /path/to/project --release vX.Y.Z
 ```
 
-- `--release latest`（默认）读取 `<source>/master/CB_VERSION`；显式 tag（如 `vX.Y.Z`）完全跳过这次查询。
+- 标签名可以是 `stable`、`test/demo` 等任意 Git 标签。`--release latest` 指定名为 `latest` 的标签。GitHub 下载地址明确使用 `refs/tags/`。Gitee 按名称提供文件，建议避免分支与标签重名。
 - `--source github|gitee` 同时决定 `CB_VERSION` 和 tag 文件来源。所选源是唯一来源，文件缺失会直接报错，不会从另一个源补取。
-- `--base-url` 是必须包含 `{tag}` 的自定义 URL 模板，并要求显式 `--release`；自定义 URL 不解析 `latest`。
+- `--base-url` 是必须包含 `{tag}` 的自定义 URL 模板，要求显式指定 `--release`。自定义文件源按路径下载，不查询远程 Git 仓库。
 - `cb_install.sh` 默认保留自身安装目录、变体和来源（显式参数优先），但版本默认跟随 `master/CB_VERSION`；需要固定时加 `--release`。
-- 全局和 `--simple` 安装均要求目标 tag 中的 `CB_VERSION` 与 tag 完全一致。脚本从自身目录读取 `CB_VERSION`。旧安装器需通过新版 `master/install.sh` 更新。
-- 查询已安装版本不依赖项目 `cb.conf`：`cb.sh --version` 或 `cb.py --version`。
+- 全局和 `--simple` 安装保留目标提交的 `CB_VERSION`，其内容可以与标签名不同。全局安装另在 `.install.cfg` 的 `INSTALL_RELEASE` 中记录所选标签。旧安装器需通过新版 `master/install.sh` 更新。
+- `cb.sh --version` 和 `cb.py --version` 直接显示脚本所在目录的 `CB_VERSION` 内容，保留 `v` 前缀，不限制版本号格式，也不读取项目 `cb.conf`。
 - 升级核心版本只需编辑根目录的 `CB_VERSION`，写入一行完整的 Git 标签，如 `v0.0.1` 或 `v0.0.1-rc.1`。提交后在该提交上创建同名标签。每个远端都应先推送标签，再推送 `master`。已发布的标签保持不变。
 
 全局安装后，在项目目录中通过完整路径使用：

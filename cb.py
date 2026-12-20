@@ -31,9 +31,9 @@ if __name__ == "__main__":
             sys.exit(f"[ERROR] CB_VERSION file not found: {version_file}")
         except (OSError, UnicodeError) as error:
             sys.exit(f"Cannot read {version_file}: {error}")
-        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?", version):
-            sys.exit(f"Invalid version in {version_file}")
-        print(f"cbuild {version[1:]}")
+        if not version:
+            sys.exit(f"Empty version in {version_file}")
+        print(f"cbuild {version}")
         sys.exit(0)
 
 logging.basicConfig(

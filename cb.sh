@@ -1982,11 +1982,11 @@ main() {
       fi
       version="$(< "$SCRIPT_DIR/CB_VERSION")"
       version="${version%$'\r'}"
-      if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
-        log_err "Invalid version in $(display_path "$SCRIPT_DIR/CB_VERSION")"
+      if [[ -z "$version" ]]; then
+        log_err "Empty version in $(display_path "$SCRIPT_DIR/CB_VERSION")"
         exit 1
       fi
-      printf 'cbuild %s\n' "${version#v}"
+      printf 'cbuild %s\n' "$version"
       exit 0 ;;
     -h|--help) print_help; exit 0 ;;
     esac

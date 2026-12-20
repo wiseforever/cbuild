@@ -88,7 +88,14 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | bash -s 
 
 ### Version Selection
 
-All download modes install the tag recorded in the selected source's `master/CB_VERSION` by default. The installer reads it once and downloads every file from that immutable tag. No GitHub API, GitHub Release asset, or extra pointer branch is required. GitHub and Gitee each use their own `master/CB_VERSION`.
+Installation uses curl or wget and works without Git. Without `--release`, the installer reads the default tag from the selected source's `master/CB_VERSION`. Passing `--release <tag>` downloads files directly by tag.
+
+Only listing remote tags requires Git. These commands print one tag per line and install nothing.
+
+```bash
+bash install.sh --list-tags --source github
+bash install.sh --list-tags --source gitee
+```
 
 ```bash
 # Pin a specific version (works for --global, --simple, --config, --vscode, and --format)
@@ -104,12 +111,12 @@ curl -fsSL https://gitee.com/wiseforever/cbuild/raw/master/install.sh | \
 ~/.cbuild/cb_install.sh --vscode /path/to/project --release vX.Y.Z
 ```
 
-- `--release latest` (default) reads `<source>/master/CB_VERSION`; an explicit tag such as `vX.Y.Z` skips that lookup.
+- Any Git tag name works, including `stable` and `test/demo`. `--release latest` selects a literal tag named `latest`. GitHub downloads use `refs/tags/`. Gitee resolves names directly, so avoid giving a tag and branch the same name.
 - `--source github|gitee` selects both the `CB_VERSION` lookup and the tag files. The selected source is authoritative; a missing file is an error and is not fetched from the other source.
-- `--base-url` is a custom raw URL template that must contain `{tag}` and requires an explicit `--release`; `latest` is not resolved for custom URLs.
+- `--base-url` requires a custom raw URL template containing `{tag}` and an explicit `--release`. The installer fetches files directly from that path without querying a Git remote.
 - `cb_install.sh` keeps its own installation directory, variant, and source (unless overridden), but updates to `master/CB_VERSION` unless `--release` is given.
-- Global and `--simple` installs require a matching `CB_VERSION` in the tag. Both scripts read it from their own directory. Upgrade older installers using the new `master/install.sh`.
-- Query installed versions without loading a project `cb.conf`: `cb.sh --version` or `cb.py --version`.
+- Global and `--simple` installs keep the commit's `CB_VERSION`, which may differ from the tag name. Global installs record the selected tag in `INSTALL_RELEASE` in `.install.cfg`. Upgrade older installers using the new `master/install.sh`.
+- `cb.sh --version` and `cb.py --version` display the contents of the adjacent `CB_VERSION` file, including any leading `v`, without enforcing a version format or loading a project `cb.conf`.
 - To bump the core version, edit only the root `CB_VERSION` file. Write a single Git tag such as `v0.0.1` or `v0.0.1-rc.1`, commit the change, and tag that commit with the same value. On each remote, push the tag before pushing `master`. Keep published tags immutable.
 
 After global install, use the full path to run it from any project directory:
