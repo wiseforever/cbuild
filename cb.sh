@@ -115,7 +115,7 @@ run_with_msvc_env() {
   local tmp_cmd tmp_cmd_win
   local exit_code=0
   msvc_env="${MSVC_ENV_SCRIPT//\//\\}"
-  log_info "call \"${msvc_env}\" ${HOST_ARCH} && ${user_cmd}"
+  log_info "call \"$(display_path "$MSVC_ENV_SCRIPT")\" ${HOST_ARCH} && ${user_cmd}"
 
   if command -v mktemp >/dev/null 2>&1; then
     tmp_cmd="$(mktemp "${TMPDIR:-/tmp}/cb_msvc_XXXXXX.cmd")"
@@ -125,6 +125,9 @@ run_with_msvc_env() {
 
   cat > "$tmp_cmd" <<EOF
 @echo off
+rem The MSYS switches are only for launching cmd.exe, not its child tools.
+set "MSYS2_ARG_CONV_EXCL="
+set "MSYS_NO_PATHCONV="
 call "${msvc_env}" ${HOST_ARCH}
 if errorlevel 1 exit /b %errorlevel%
 ${user_cmd}
