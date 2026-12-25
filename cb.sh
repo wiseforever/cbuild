@@ -1436,7 +1436,9 @@ compiler_profile_buildenv() {
     prefix="${BASH_REMATCH[1]}"
   fi
   COMPILER_BUILDENV=("CC=${C_COMPILER//\\//}" "CXX=${CXX_COMPILER//\\//}")
-  for tool in ar as ld nm ranlib strip objcopy objdump; do
+  # Leave LD to the build system (some projects expect the compiler driver, not ld).
+  # for tool in ar as ld nm ranlib strip objcopy objdump; do
+  for tool in ar as nm ranlib strip objcopy objdump; do
     query="$("$C_COMPILER" "-print-prog-name=$tool" 2>/dev/null || true)"
     candidates=()
     if [[ -n "$query" && ( "$query" != "$tool" || -z "$prefix" ) ]]; then

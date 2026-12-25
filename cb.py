@@ -1161,7 +1161,9 @@ def compiler_profile_buildenv():
     directory = os.path.dirname(C_COMPILER_EXEC)
     prefix = re.sub(r"(?:gcc|g\+\+|clang|clang\+\+)(?:-\d+(?:\.\d+)*)?(?:\.exe)?$", "", os.path.basename(C_COMPILER_EXEC))
     result = {"CC": C_COMPILER_EXEC, "CXX": CXX_COMPILER_EXEC}
-    for tool in ("ar", "as", "ld", "nm", "ranlib", "strip", "objcopy", "objdump"):
+    # Leave LD to the build system (some projects expect the compiler driver, not ld).
+    # for tool in ("ar", "as", "ld", "nm", "ranlib", "strip", "objcopy", "objdump"):
+    for tool in ("ar", "as", "nm", "ranlib", "strip", "objcopy", "objdump"):
         try:
             query = subprocess.check_output([C_COMPILER_EXEC, f"-print-prog-name={tool}"],
                                             env=CMAKE_RUN_ENV, universal_newlines=True,
